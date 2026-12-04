@@ -8,6 +8,13 @@
     <string name="settings_language_system">Systemstandard (%1$s)</string>
     <string name="settings_open_in_night_mode">PDFs und Dokumente immer im Nachtmodus öffnen</string>
     <string name="settings_open_in_night_mode_body">PDFs und Dokumente standardmäßig im Nachtmodus öffnen.</string>
+    <!-- bars: a name under each tool's glyph -->
+    <string name="settings_toolbar_labels">Beschriftungen der Werkzeugleiste</string>
+    <string name="settings_toolbar_labels_body">Jedes Werkzeug unter seinem Symbol benennen.</string>
+    <string name="settings_home_categories">Kategorien der Startseite</string>
+    <string name="settings_home_categories_body">Wähle, welche Chips die Startseite zeigt und in welcher Reihenfolge. Schalte alle aus für eine schlichtere Startseite ohne Chips.</string>
+    <string name="home_category_move_up">Nach oben</string>
+    <string name="home_category_move_down">Nach unten</string>
     <string name="open_with">In Artefact öffnen</string>
 
     <!-- Shared: buttons and words used on many screens -->
@@ -48,7 +55,6 @@
     <string name="common_tool_crop">Seiten zuschneiden</string>
     <string name="common_tool_fill_sign">Ausfüllen und unterschreiben</string>
     <string name="common_tool_scan">Scannen</string>
-    <string name="common_tool_more_tools">Weitere Tools</string>
     <string name="common_tool_recognize_text">Text erkennen</string>
     <string name="common_tool_comment">Kommentieren</string>
     <string name="common_tool_highlight">Hervorheben</string>
@@ -459,7 +465,6 @@
 
     <!-- Pages: the grid of pages and organizing -->
     <string name="pages_title">Seiten</string>
-    <string name="pages_select">Seiten auswählen</string>
     <!-- Translator note: the title while organizing; %1$d is how many pages are ticked. -->
     <plurals name="pages_selected_count">
         <item quantity="one">%1$d ausgewählt</item>
@@ -473,6 +478,8 @@
     <string name="pages_rotate_left">Links</string>
     <!-- Translator note: rotate the selected pages a quarter turn to the right. Keep it short. -->
     <string name="pages_rotate_right">Rechts</string>
+    <!-- Translator note: Edit PDF, as the pages bar names it. Keep it short. -->
+    <string name="pages_edit">Bearbeiten</string>
 
     <!-- Pages: Insert sheet (where the new pages go, and what they are) -->
     <string name="pages_insert">Einfügen</string>
@@ -609,6 +616,9 @@
     <string name="sheet_add_star">Zu Favoriten hinzufügen</string>
     <string name="sheet_remove_star">Aus Favoriten entfernen</string>
     <string name="sheet_view_settings">Anzeigeeinstellungen</string>
+    <string name="sheet_toolbars">Symbolleisten</string>
+    <string name="sheet_bars_beside">Neben der Seite</string>
+    <string name="sheet_bars_over">Über der Seite</string>
     <string name="sheet_pages">Seiten</string>
     <string name="sheet_attachments">Anhänge</string>
     <string name="sheet_bookmarks_contents">Lesezeichen und Inhaltsverzeichnis</string>
@@ -626,6 +636,10 @@
     <string name="sheet_single_page">Einzelseite</string>
     <string name="sheet_reading_mode">Lesemodus</string>
     <string name="sheet_night_mode">Nachtmodus</string>
+
+    <!-- More menu: the small headings that group its rows -->
+    <string name="menu_section_page">Seite</string>
+    <string name="menu_section_file">Datei</string>
 
     <!-- Viewer sheets: Bookmarks & Table of Contents -->
     <!-- Translator note: the tab with the document's table of contents -->
@@ -646,7 +660,6 @@
     <string name="sheet_page">Seite %1$d</string>
 
     <!-- Viewer sheets: More tools -->
-    <string name="sheet_customize_toolbar">Symbolleiste anpassen</string>
 
     <!-- Viewer sheets: file sizes -->
     <plurals name="sheet_size_bytes">
@@ -744,19 +757,17 @@
     <string name="toolbar_tool_text">Text</string>
 
     <!-- Customize toolbar: moving tools between the bottom toolbar and More tools -->
-    <string name="toolbar_customize">Symbolleiste anpassen</string>
     <string name="toolbar_save">Symbolleiste speichern</string>
     <!-- Note: %1$d is how many tools fit on the toolbar (6 to 8) -->
     <plurals name="toolbar_customize_hint">
-        <item quantity="one">Ziehe Werkzeuge zwischen die Symbolleiste und „Weitere Werkzeuge“. Auf die Symbolleiste passt %1$d Werkzeug.</item>
-        <item quantity="other">Ziehe Werkzeuge zwischen die Symbolleiste und „Weitere Werkzeuge“. Auf die Symbolleiste passen %1$d Werkzeuge.</item>
+        <item quantity="one">Zum Umsortieren ziehen. Das Dock fasst %1$d.</item>
+        <item quantity="other">Zum Umsortieren ziehen. Das Dock fasst %1$d.</item>
     </plurals>
     <!-- Note: heading over the tools that are on the bottom toolbar -->
     <string name="toolbar_section_toolbar">Symbolleiste</string>
     <!-- Note: spoken for a tool tile; %1$s is the tool's name -->
     <string name="toolbar_tool_on_bar">%1$s, in der Symbolleiste</string>
     <!-- Note: spoken for a tool tile; %1$s is the tool's name -->
-    <string name="toolbar_tool_in_more_tools">%1$s, unter „Weitere Werkzeuge“</string>
 
     <!-- Highlight tool: marking text -->
     <string name="toolbar_strikethrough">Durchstreichen</string>
@@ -1469,6 +1480,9 @@
     <string name="photo_shape_original">Original</string>
     <string name="photo_mirror">Spiegeln</string>
     <string name="photo_font_sample">Aa</string>
+    <string name="photo_font_choose">Schrift</string>
+    <string name="photo_font_add">Schrift hinzufügen…</string>
+    <string name="photo_font_unusable">Diese Datei ist keine Schrift, die Artefact verwenden kann</string>
     <string name="photo_not_saved">Das Bild konnte nicht gespeichert werden.</string>
     <string name="msg_busy_removing_password">Passwort wird entfernt…</string>
     <string name="msg_unlock_failed">Der Schutz dieser Datei kann nicht entfernt werden</string>
@@ -1624,4 +1638,313 @@
     <string name="settings_your_name">Dein Name</string>
     <string name="settings_your_name_hint">Steht über dem Gruß in Heute</string>
     <string name="thoughts_audios">Audios</string>
+    <string name="settings_app_appearance">App-Darstellung</string>
+    <string name="app_style_glass">Flüssiges Glas</string>
+    <string name="app_style_clean">Schlicht</string>
+    <string name="app_style_glass_detail">Standard · Durchscheinende Flächen</string>
+    <string name="app_style_clean_detail">Deckende Flächen</string>
+    <string name="settings_reduce_transparency">Transparenz reduzieren</string>
+    <string name="settings_reduce_transparency_detail">Glas und schwebende Leisten werden deckend, nichts scheint durch</string>
+    <string name="qr_scanner">QR-Scanner</string>
+    <string name="qr_scan_prompt">Richte die Kamera auf einen QR-Code</string>
+    <!-- The fixed sections of a PDF's More list -->
+    <string name="tool_group_edit">Bearbeiten und markieren</string>
+    <string name="tool_group_pages">Seiten</string>
+    <string name="tool_group_convert">Konvertieren und teilen</string>
+    <string name="tool_group_security">Sicherheit</string>
+    <!-- The dock's round button: the tools the dock has no room for -->
+    <string name="common_tool_more">Mehr</string>
+    <!-- The dock's editor in Settings, and the tools it does not hold -->
+    <string name="settings_customize_dock">Dock anpassen</string>
+    <string name="settings_off_the_dock">Nicht im Dock</string>
+    <string name="toolbar_tool_off_dock">%1$s, nicht im Dock</string>
+    <string name="mindmap_style">Stil</string>
+    <string name="mindmap_search">In der Map suchen</string>
+    <string name="mindmap_search_hint">In dieser Map finden</string>
+    <string name="mindmap_search_close">Suche schließen</string>
+    <string name="mindmap_matches">%1$d von %2$d</string>
+    <string name="mindmap_no_matches">Keine Treffer</string>
+    <string name="mindmap_outline">Gliederung</string>
+    <string name="mindmap_map_view">Map-Ansicht</string>
+    <string name="mindmap_indent">Einrücken</string>
+    <string name="mindmap_outdent">Ausrücken</string>
+    <string name="mindmap_layout">Layout</string>
+    <string name="mindmap_layout_balanced">Ausgewogene Map</string>
+    <string name="mindmap_layout_logic">Logikdiagramm</string>
+    <string name="mindmap_layout_org">Organigramm</string>
+    <string name="mindmap_layout_tree">Baumdiagramm</string>
+    <string name="mindmap_layout_timeline">Zeitleiste</string>
+    <string name="mindmap_layout_radial">Radiale Map</string>
+    <string name="mindmap_direction">Richtung</string>
+    <string name="mindmap_dir_auto">Automatisch</string>
+    <string name="mindmap_dir_ltr">Von links nach rechts</string>
+    <string name="mindmap_dir_rtl">Von rechts nach links</string>
+    <string name="mindmap_bold">Fett</string>
+    <string name="mindmap_italic">Kursiv</string>
+    <string name="mindmap_underline">Unterstrichen</string>
+    <string name="mindmap_strike">Durchgestrichen</string>
+    <string name="mindmap_smaller">Kleiner</string>
+    <string name="mindmap_larger">Größer</string>
+    <string name="mindmap_align">Ausrichtung</string>
+    <string name="mindmap_text_colour">Textfarbe</string>
+    <string name="mindmap_highlight">Keine Hervorhebung</string>
+    <string name="files_none_all">Keine Dateien</string>
+    <string name="files_none_pdf">Keine PDFs</string>
+    <string name="files_none_word">Keine Word-Dokumente</string>
+    <string name="files_none_slides">Keine Präsentationen</string>
+    <string name="files_none_sheets">Keine Tabellen</string>
+    <string name="files_none_text">Keine Textdateien</string>
+    <string name="files_none_images">Keine Bilder</string>
+    <string name="files_none_maps">Keine Mindmaps</string>
+    <string name="files_none_kind_recent">Keine deiner letzten Dateien hat diesen Typ.</string>
+    <string name="files_none_kind_starred">Keine deiner markierten Dateien hat diesen Typ.</string>
+    <string name="files_none_kind_device">In deinen hinzugefügten Ordnern gibt es keine Dateien dieses Typs.</string>
+    <string name="files_show_all_types">Alle Typen zeigen</string>
+    <string name="files_none_device_title">Keine Dateien in deinen Ordnern</string>
+    <string name="files_none_device_body">PDFs, Dokumente, Präsentationen, Tabellen und Bilder aus deinen Ordnern erscheinen hier.</string>
+    <string name="files_looking">Dateien werden gesucht…</string>
+    <string name="files_device_body">Wähle Ordner, aus denen deine Dateien aufgelistet werden, etwa Documents oder einen Ordner in Download (Android lässt Apps nicht den ganzen Download-Ordner auflisten). Artefact sieht nur die gewählten Ordner, und überall geöffnete Dateien bleiben unter „Zuletzt“.</string>
+    <string name="tool_split">Teilen</string>
+    <string name="home_about_split">Ein PDF in mehrere Dateien</string>
+    <string name="tools_split_action">Teilen</string>
+    <string name="tools_split_how">Wie teilen</string>
+    <string name="tools_split_pages">Jede Seite eine eigene Datei</string>
+    <string name="tools_split_every">Alle %1$d Seiten</string>
+    <string name="tools_split_fewer">Weniger Seiten</string>
+    <string name="tools_split_more">Mehr Seiten</string>
+    <string name="tools_split_bookmarks">An jedem Lesezeichen</string>
+    <string name="tools_split_bookmarks_desc">Eine Datei je Lesezeichen der obersten Ebene, nach ihm benannt</string>
+    <string name="tools_split_then">Danach</string>
+    <string name="tools_split_save">In Downloads speichern</string>
+    <string name="tools_split_one_page">Dieses PDF hat nur eine Seite.</string>
+    <string name="msg_busy_splitting">Wird geteilt…</string>
+    <string name="msg_split_pdf_only">Teilen geht mit PDFs</string>
+    <plurals name="tools_split_files">
+        <item quantity="one">%d Datei</item>
+        <item quantity="other">%d Dateien</item>
+    </plurals>
+    <plurals name="msg_split_saved">
+        <item quantity="one">%d Datei in Downloads gespeichert</item>
+        <item quantity="other">%d Dateien in Downloads gespeichert</item>
+    </plurals>
+    <string name="msg_not_map">Diese Datei ist keine Mindmap (OPML oder Excalidraw).</string>
+    <string name="measure_tool">Messen</string>
+    <string name="measure_distance">Abstand</string>
+    <string name="measure_perimeter">Umfang</string>
+    <string name="measure_area">Fläche</string>
+    <string name="measure_scale">Maßstab</string>
+    <string name="measure_undo_point">Punkt zurück</string>
+    <string name="measure_finish">Fertig</string>
+    <string name="measure_hint">Tippe Punkte auf der Seite an, um zu messen. Lege zuerst den Maßstab fest, um echte Einheiten zu erhalten.</string>
+    <string name="measure_scale_title">Maßstab festlegen</string>
+    <string name="measure_scale_body">Wie weit liegen die beiden Punkte in Wirklichkeit auseinander?</string>
+    <string name="measure_scale_distance">Abstand</string>
+    <string name="measure_scale_set">Maßstab für diese Seite festgelegt</string>
+    <string name="info_attachments">Anhänge</string>
+    <string name="info_author">Autor</string>
+    <string name="info_creator">Erstellt mit</string>
+    <string name="info_fields">Formularfelder</string>
+    <string name="info_keywords">Stichwörter</string>
+    <string name="info_kind">Art</string>
+    <string name="info_no">Nein</string>
+    <string name="info_page_size">Seitengröße</string>
+    <string name="info_pages">Seiten</string>
+    <string name="info_producer">Gespeichert mit</string>
+    <string name="info_protected">Passwort</string>
+    <string name="info_signed">Signiert</string>
+    <string name="info_size">Größe</string>
+    <string name="info_slides">Folien</string>
+    <string name="info_subject">Betreff</string>
+    <string name="info_tagged">Barrierefrei (getaggt)</string>
+    <string name="info_title">Titel</string>
+    <string name="info_where">Ort</string>
+    <string name="info_yes">Ja</string>
+    <string name="office_slide_n">Folie %1$d</string>
+    <string name="office_slide_notes">Sprechernotizen</string>
+    <string name="office_slide_notes_none">Diese Folie hat keine Sprechernotizen.</string>
+    <string name="photo_draw">Zeichnen</string>
+    <string name="photo_pen">Stift</string>
+    <string name="widget_note_description">Deine neueste Notiz als Papierkarte, zum Start der Gedanke des Tages.</string>
+    <string name="widget_note_name">Gedanke des Tages / Notizen</string>
+    <string name="widget_pick_latest">Immer die neueste</string>
+    <string name="widget_pick_list">Welche Liste?</string>
+    <string name="widget_pick_note">Welche Notiz?</string>
+    <string name="widget_recent_description">Die zuletzt gelesenen Dokumente, das neueste nur einen Tipp entfernt.</string>
+    <string name="widget_recent_name">Zuletzt</string>
+    <string name="widget_todo_description">Deine neueste Liste, die Einträge direkt auf dem Startbildschirm abhaken.</string>
+    <string name="widget_todo_name">To-do-Liste</string>
+    <string name="msg_page_moved">Seite %1$d nach %2$d verschoben</string>
+    <string name="common_move">Verschieben</string>
+    <string name="common_rotate">Drehen</string>
+    <string name="confirm_move_title">Seite %1$d an Position %2$d verschieben?</string>
+    <string name="confirm_rotate_page">Diese Seite drehen?</string>
+    <string name="confirm_delete_page">Diese Seite löschen?</string>
+    <string name="confirm_delete_text">Diesen Text löschen?</string>
+    <string name="confirm_delete_image">Dieses Bild löschen?</string>
+    <string name="confirm_crop_page">Diese Seite zuschneiden?</string>
+    <string name="confirm_crop_all">Alle Seiten zuschneiden?</string>
+    <string name="msg_page_added">Seite hinzugefügt</string>
+    <string name="photo_discard_title">Änderungen verwerfen?</string>
+    <string name="photo_discard_body">Die Änderungen an diesem Foto gehen verloren.</string>
+    <string name="photo_keep_editing">Weiter bearbeiten</string>
+    <plurals name="confirm_rotate_pages">
+        <item quantity="one">Seite %d drehen?</item>
+        <item quantity="other">%d Seiten drehen?</item>
+    </plurals>
+    <plurals name="confirm_delete_pages">
+        <item quantity="one">Seite %d löschen?</item>
+        <item quantity="other">%d Seiten löschen?</item>
+    </plurals>
+    <plurals name="msg_pages_deleted">
+        <item quantity="one">Seite gelöscht</item>
+        <item quantity="other">%d Seiten gelöscht</item>
+    </plurals>
+    <string name="settings_system_font">Systemschrift</string>
+    <string name="settings_system_font_body">Die Schrift deines Telefons statt Outfit verwenden</string>
+    <string name="files_menu_sort">Sortieren</string>
+    <string name="files_menu_reverse">Umgekehrte Reihenfolge</string>
+    <string name="files_menu_type">Dateityp</string>
+    <string name="files_menu_folders">Ordner</string>
+    <string name="fill_pen_ink">Tinte wie ein Füller</string>
+    <string name="fill_tab_photo">Foto</string>
+    <string name="scan_from_gallery">Aus Galerie hinzufügen</string>
+    <string name="lock_app">App-Sperre</string>
+    <string name="lock_app_body">Beim Öffnen von Artefact nach Fingerabdruck, Gesicht oder Telefon-PIN fragen</string>
+    <string name="lock_locked">Artefact ist gesperrt</string>
+    <string name="lock_unlock">Entsperren</string>
+    <string name="lock_unlock_title">Artefact entsperren</string>
+    <string name="lock_note_open">Gesperrte Notiz öffnen</string>
+    <string name="lock_note_lock">Notiz sperren</string>
+    <string name="lock_note_unlock">Notiz entsperren</string>
+    <string name="lock_note_locked">Gesperrt</string>
+    <string name="lock_needs_screen_lock">Richte zuerst eine Displaysperre in den Android-Einstellungen ein</string>
+    <string name="settings_keep_copies">Kopien geöffneter Dateien behalten</string>
+    <string name="settings_keep_copies_body">Damit „Zuletzt“ einmal geteilte Dateien wieder öffnen kann. Aus: Die Kopie wird beim Schließen gelöscht</string>
+    <string name="home_open_in_new_window">In neuem Fenster öffnen</string>
+    <string name="msg_open_in_other_window">Diese Datei ist schon in einem anderen Fenster geöffnet</string>
+    <string name="settings_open_button">Öffnen-Taste in Dokumenten</string>
+    <string name="settings_open_button_body">In einem Dokument wird die Teilen-Taste zu Öffnen, für eine andere Datei. Gedrückt halten zum Teilen.</string>
+    <string name="viewer_open_another">Andere Datei öffnen</string>
+    <string name="md_italic">Kursiv</string>
+    <string name="md_code">Code</string>
+    <string name="md_add_paragraph">Absatz hinzufügen</string>
+    <string name="md_add_task">Aufgabe hinzufügen</string>
+    <string name="md_open_as_pages">Als Seiten öffnen</string>
+    <string name="md_write_hint">Hier schreiben…</string>
+    <string name="licences_role_markdown">Markdown-Dateien als Notizen</string>
+    <string name="folder_new">Neuer Ordner</string>
+    <string name="folder_new_more">Neuer Ordner…</string>
+    <string name="folder_name_hint">Ordnername</string>
+    <string name="folder_move">In Ordner verschieben</string>
+    <string name="folder_add">Zu Ordner hinzufügen</string>
+    <string name="folder_take_out">Aus dem Ordner nehmen</string>
+    <string name="folder_moved">In %1$s verschoben</string>
+    <string name="folder_added">Zu %1$s hinzugefügt</string>
+    <string name="folder_change_icon">Symbol ändern</string>
+    <string name="folder_icon_title">Ordnersymbol</string>
+    <string name="folder_icon_picture">Bild auswählen</string>
+    <string name="folder_delete">Ordner löschen</string>
+    <string name="folder_delete_title">Diesen Ordner löschen?</string>
+    <string name="folder_delete_body">Was in %1$s liegt, kommt zurück auf den Tisch. Keine Notiz und keine Datei wird gelöscht.</string>
+    <string name="folder_empty_title">Hier ist noch nichts</string>
+    <string name="folder_empty_body">Halte eine Notiz auf dem Tisch gedrückt und wähle „In Ordner verschieben“, oder wähle im Menü einer Datei „Zu Ordner hinzufügen“.</string>
+    <plurals name="folder_items">
+        <item quantity="one">%1$d Element</item>
+        <item quantity="other">%1$d Elemente</item>
+    </plurals>
+    <!-- Quick to-do (#206) -->
+    <string name="quick_todo_name">Schnelles To-do</string>
+    <string name="quick_todo_long">Schnelle To-do-Liste</string>
+    <string name="quick_todo_tile">To-do</string>
+    <string name="quick_todo_new_list">Neue Liste</string>
+    <string name="quick_todo_bucket_list">Bucket List</string>
+    <string name="quick_todo_delete_item">Eintrag löschen</string>
+    <string name="whatsnew_row">Neuigkeiten</string>
+    <string name="whatsnew_hello_eyebrow">Neuigkeiten</string>
+    <string name="whatsnew_hello_title">So viel</string>
+    <string name="whatsnew_hello_accent">Neues</string>
+    <string name="whatsnew_hello_body">Ordner, eine schnelle Aufgabenliste, Markdown-Notizen, App-Sperre und vieles mehr. Das ist neu in %1$s.</string>
+    <string name="whatsnew_new_eyebrow">Neue Funktionen</string>
+    <string name="whatsnew_new_title">Frische</string>
+    <string name="whatsnew_new_accent">Funktionen</string>
+    <string name="whatsnew_new_body">Tippe auf Ausprobieren, um direkt loszulegen, oder schalte es gleich hier ein.</string>
+    <string name="whatsnew_better_eyebrow">Verbesserungen</string>
+    <string name="whatsnew_better_title">Besser</string>
+    <string name="whatsnew_better_accent">überall</string>
+    <string name="whatsnew_better_body">Klareres Glas, aufgeräumte Menüs und mehr Platz auf Tablets.</string>
+    <string name="whatsnew_fixed_eyebrow">Behobene Fehler</string>
+    <string name="whatsnew_fixed_title">Erledigte</string>
+    <string name="whatsnew_fixed_accent">Fehler</string>
+    <string name="whatsnew_fixed_body">Danke an alle, die sie gemeldet haben.</string>
+    <string name="whatsnew_done_eyebrow">Alles bereit</string>
+    <string name="whatsnew_done_title">Viel Spaß mit</string>
+    <string name="whatsnew_done_accent">Artefact</string>
+    <string name="whatsnew_done_body">Danke an Hk-178, Kzyube und ii3w7z für ihre Beiträge und an alle, die Fehler gemeldet und getestet haben.</string>
+    <string name="whatsnew_done">Los geht\'s</string>
+    <string name="whatsnew_try">Ausprobieren</string>
+    <string name="whatsnew_f_folders">Ordner</string>
+    <string name="whatsnew_f_folders_body">Notizen, Listen, Mindmaps und Dokumente zusammen, mit eigenem Symbol.</string>
+    <string name="whatsnew_f_quick_todo">Schnelle Aufgaben</string>
+    <string name="whatsnew_f_quick_todo_body">Eine Liste in einer schwebenden Karte: App-Symbol lange drücken oder die Kachel hinzufügen.</string>
+    <string name="whatsnew_f_markdown">Markdown-Notizen</string>
+    <string name="whatsnew_f_markdown_body">.md-Dateien öffnen als fließende Notiz zum Abhaken und Bearbeiten und bleiben Markdown.</string>
+    <string name="whatsnew_f_mind_maps">Mindmaps</string>
+    <string name="whatsnew_f_mind_maps_body">Sechs Layouts, gestaltete Ideen, Gliederung, Suche, rechts nach links und Excalidraw-Import.</string>
+    <string name="whatsnew_f_app_lock">App-Sperre</string>
+    <string name="whatsnew_f_app_lock_body">Fingerabdruck, Gesicht oder PIN für die ganze App oder nur für einzelne Notizen.</string>
+    <string name="whatsnew_f_measure">Messen</string>
+    <string name="whatsnew_f_measure_body">Abstand, Umfang und Fläche in einem PDF, in deinem eigenen Maßstab.</string>
+    <string name="whatsnew_f_split">PDF teilen</string>
+    <string name="whatsnew_f_split_body">Nach jeder Seite, alle paar Seiten oder nach Lesezeichen.</string>
+    <string name="whatsnew_f_qr">QR-Scanner</string>
+    <string name="whatsnew_f_qr_body">Scanne einen Code im +-Menü und öffne seinen Link.</string>
+    <string name="whatsnew_f_clean">Klares Design</string>
+    <string name="whatsnew_f_clean_body">Ein ruhiger, klarer Look für jeden Bildschirm.</string>
+    <string name="whatsnew_f_window">Zweites Fenster</string>
+    <string name="whatsnew_f_window_body">Öffne ein Dokument neben einem anderen auf Tablets und im geteilten Bildschirm.</string>
+    <string name="whatsnew_f_signature">Unterschrift per Foto</string>
+    <string name="whatsnew_f_signature_body">Fotografiere sie auf Papier, das Papier verschwindet.</string>
+    <string name="whatsnew_f_gallery">Scan aus der Galerie</string>
+    <string name="whatsnew_f_gallery_body">Füge bereits aufgenommene Fotos als Seiten hinzu.</string>
+    <string name="whatsnew_f_widgets">Widgets nach Wahl</string>
+    <string name="whatsnew_f_widgets_body">Wähle, welche Liste oder Notiz jedes Widget zeigt.</string>
+    <string name="whatsnew_e_glass">Besser lesbares Glas</string>
+    <string name="whatsnew_e_glass_body">Ruhigeres Flüssigglas und Transparenz reduzieren für feste Leisten.</string>
+    <string name="whatsnew_e_menus">Aufgeräumte Menüs</string>
+    <string name="whatsnew_e_menus_body">Gruppierte Menüs, Namen unter Werkzeugen und ein Dock nach deinem Wunsch.</string>
+    <string name="whatsnew_e_tablets">Für Tablets gemacht</string>
+    <string name="whatsnew_e_tablets_body">Bildschirme passen auf große Displays und folgen beim Drehen.</string>
+    <string name="whatsnew_e_categories">Start-Kategorien</string>
+    <string name="whatsnew_e_categories_body">Blende Chips auf dem Startbildschirm aus oder ordne sie neu.</string>
+    <string name="whatsnew_e_font">Systemschrift</string>
+    <string name="whatsnew_e_font_body">Nutze die Schrift deines Telefons statt Outfit.</string>
+    <string name="whatsnew_e_signatures">Glattere Unterschriften</string>
+    <string name="whatsnew_e_signatures_body">Jede Berührung zählt, mit optionaler Tinte wie ein Füller.</string>
+    <string name="whatsnew_e_sort">Dateien sortieren und filtern</string>
+    <string name="whatsnew_e_sort_body">Nach Datum oder Name, umgekehrt oder nach Dateityp.</string>
+    <string name="whatsnew_e_types">Dateitypen auf einen Blick</string>
+    <string name="whatsnew_e_types_body">Jedes Dokument zeigt, ob es PDF, DOCX, XLSX und mehr ist.</string>
+    <string name="whatsnew_e_organize">Seiten ordnen</string>
+    <string name="whatsnew_e_organize_body">Seiten landen dort, wo du sie ablegst, mit Rückgängig.</string>
+    <string name="whatsnew_e_typing">Tippen bleibt sichtbar</string>
+    <string name="whatsnew_e_typing_body">Die Seite rutscht hoch, damit das Textfeld über der Tastatur bleibt.</string>
+    <string name="whatsnew_e_storage">Spart Speicher</string>
+    <string name="whatsnew_e_storage_body">Kopien geöffneter Dateien verschwinden beim Schließen, außer du behältst sie.</string>
+    <string name="whatsnew_e_languages">Mehr Sprachen</string>
+    <string name="whatsnew_e_languages_body">Vereinfachtes Chinesisch, und jede Sprache ist vollständig.</string>
+    <string name="whatsnew_x_word_copy">Eine Word-Kopie wird nicht mehr zu einem kaputten PDF.</string>
+    <string name="whatsnew_x_back_search">Zurück aus einem Suchergebnis schließt das Dokument und behält die Suche.</string>
+    <string name="whatsnew_x_buttons">Knöpfe über weißen Seiten bleiben dunkel und gut sichtbar.</string>
+    <string name="whatsnew_x_bold">Fett gesetzter Text bricht nicht mehr neu um und überlappt nicht mehr.</string>
+    <string name="whatsnew_x_sheet_search">Die Suche in Tabellen lässt die Leisten sichtbar.</string>
+    <string name="whatsnew_x_cursor">Der Textcursor flackert nicht mehr in Mindmaps, Fotoeditor und Tabellensuche.</string>
+    <string name="whatsnew_x_night_menu">Offene Menüs folgen dem Nachtmodus beim Umschalten.</string>
+    <string name="whatsnew_x_more_button">Der blaue Werkzeuge-Knopf behält beim Schließen seine Farbe.</string>
+    <string name="whatsnew_x_old_android">Glas-Vorgaben unterscheiden sich jetzt auch unter Android 10 und 11.</string>
+    <string name="whatsnew_x_signature_line">Platzierte Unterschriften sind eine klare Linie, kein Haarstrich.</string>
+    <string name="crash_last_time">Artefact wurde letztes Mal unerwartet beendet</string>
+    <string name="crash_share">Bericht teilen</string>
+    <string name="quick_todo_add_tile">To-do-Kachel in den Schnelleinstellungen</string>
+    <string name="quick_todo_tile_added">To-do-Kachel hinzugefügt. Wische nach unten, um deine Liste über jedem Bildschirm zu öffnen</string>
+    <string name="quick_todo_tile_already">Die To-do-Kachel ist schon in den Schnelleinstellungen</string>
 </resources>

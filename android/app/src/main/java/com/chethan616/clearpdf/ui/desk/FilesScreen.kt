@@ -1,6 +1,7 @@
 package com.chethan616.clearpdf.ui.desk
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,22 +9,25 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
-import androidx.compose.foundation.layout.windowInsetsTopHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,16 +52,20 @@ import androidx.compose.ui.unit.dp
 import com.chethan616.clearpdf.R
 import com.chethan616.clearpdf.ui.AppViewModel
 import com.chethan616.clearpdf.ui.LucideIcons
+import com.chethan616.clearpdf.ui.screenColumn
 import com.chethan616.clearpdf.ui.glass.GlassCircle
 import com.chethan616.clearpdf.ui.glass.GlassDialog
 import com.chethan616.clearpdf.ui.glass.GlassIcon
+import com.chethan616.clearpdf.ui.glass.typingLayer
 import com.chethan616.clearpdf.ui.glass.GlassMenu
 import com.chethan616.clearpdf.ui.glass.GlassMenuItem
 import com.chethan616.clearpdf.ui.glass.GlassPill
 import com.chethan616.clearpdf.ui.glass.GlassRow
 import com.chethan616.clearpdf.ui.glass.GlassTab
 import com.chethan616.clearpdf.ui.glass.GlassTabs
-import com.chethan616.clearpdf.ui.glass.WashPanel
+import com.chethan616.clearpdf.ui.glass.GlassListPanel
+import com.chethan616.clearpdf.ui.glass.glassDim
+import com.chethan616.clearpdf.ui.theme.glowing
 import com.chethan616.clearpdf.ui.glass.glass
 import com.chethan616.clearpdf.ui.glass.pressable
 import com.chethan616.clearpdf.ui.home.FileRow
@@ -67,23 +75,36 @@ import com.chethan616.clearpdf.ui.theme.Candy
 import com.chethan616.clearpdf.ui.theme.ClearType
 import com.chethan616.clearpdf.ui.theme.clear
 import com.chethan616.clearpdf.ui.glass.Capsule
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.delay
+
+/** "No Word documents" and the like: what an empty list of [kind] is called. */
+private fun noneOf(kind: com.chethan616.clearpdf.engine.DocumentTypes.Kind): Int = when (kind) {
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.All -> R.string.files_none_all
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.Pdf -> R.string.files_none_pdf
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.Word -> R.string.files_none_word
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.Slides -> R.string.files_none_slides
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.Sheets -> R.string.files_none_sheets
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.Text -> R.string.files_none_text
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.Images -> R.string.files_none_images
+    com.chethan616.clearpdf.engine.DocumentTypes.Kind.MindMaps -> R.string.files_none_maps
+}
 
 /** At most this many rows share one panel, so a long folder isn't one giant item. */
 private const val PanelRows = 20
 
 /**
- * Files: a big title with the count, a glass search capsule, Recent / Starred / On device, and the
- * files grouped (by day, or by folder) in wash panels. A long press starts selecting.
+ * Files grouped by day or folder, with a search field and Recent / Starred / On device filters.
+ * A long press starts selecting.
  */
 @Composable
 fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
     val c = clear
+    val clean = vm.cleanAppearance
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     var sortByName by rememberSaveable { mutableStateOf(false) }
+    // the other way round: oldest first, or Z to A (#180)
+    var reversed by rememberSaveable { mutableStateOf(false) }
     // narrowed to one kind of file from the ⋯ menu
     var kind by rememberSaveable { mutableStateOf(com.chethan616.clearpdf.engine.DocumentTypes.Kind.All) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
@@ -109,8 +130,11 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
         }
     }
     LaunchedEffect(tab) { if (tab == 2) vm.scanLocal() }
-    BackHandler(enabled = vm.selectedFiles.isNotEmpty()) { vm.selectedFiles.clear() }
-    BackHandler(enabled = vm.selectedFiles.isEmpty() && query.isNotEmpty()) { query = "" }
+    // only while Files is what's on screen: it stays composed under a document opened from it, and its
+    // Back (registered after the app's own) cleared the search instead of closing the document (#155)
+    val onTop = vm.document == null && vm.toolScreen == null && !vm.settingsOpen && vm.openNote == null
+    BackHandler(enabled = onTop && vm.selectedFiles.isNotEmpty()) { vm.selectedFiles.clear() }
+    BackHandler(enabled = onTop && vm.selectedFiles.isEmpty() && query.isNotEmpty()) { query = "" }
 
     val rows: List<FileRow> = when {
         query.isNotBlank() -> vm.searchFiles(query).sortedWith(compareBy<FileRow> { !it.name.lowercase().startsWith(query.trim().lowercase()) }.thenByDescending { it.date })
@@ -118,6 +142,7 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
         tab == 1 -> vm.starredRows()
         else -> vm.localRows()
     }.let { if (sortByName && query.isBlank()) it.sortedBy { r -> r.name.lowercase() } else it }
+        .let { if (reversed && query.isBlank()) it.asReversed() else it }
         .let { if (kind == com.chethan616.clearpdf.engine.DocumentTypes.Kind.All) it else it.filter { r -> com.chethan616.clearpdf.engine.DocumentTypes.kindOf(r.name) == kind } }
 
     // a search left alone for a moment counts as one made
@@ -134,14 +159,17 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
         stringResource(R.string.files_this_week), stringResource(R.string.files_earlier),
     )
     val internal = stringResource(R.string.home_internal_storage)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = DockClearance)) {
-        item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().screenColumn().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+        contentPadding = PaddingValues(bottom = DockClearance),
+    ) {
         item(key = "header") {
             Spacer(Modifier.height(16.dp))
             if (vm.selectedFiles.isNotEmpty()) {
                 SelectionHeader(vm, recent = tab == 0) { confirmDelete = true }
             } else {
-                ScreenHeader(pluralStringResource(R.plurals.files_count, rows.size, rows.size), stringResource(R.string.home_tab_files), onBack = { vm.homeTab = HomeTab.Home }) {
+                ScreenHeader(pluralStringResource(R.plurals.files_count, rows.size, rows.size), stringResource(R.string.home_tab_files),
+                    onBack = { vm.homeTab = HomeTab.Home }, onWallpaper = !clean) {
                     com.chethan616.clearpdf.ui.glass.HeaderGlassButton(
                         onClick = { menuOpen = true }, label = stringResource(R.string.common_more_options),
                         modifier = Modifier.onGloballyPositioned { menuAnchor = it.boundsInWindow() },
@@ -149,7 +177,7 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
                 }
             }
         }
-        item(key = "search") { SearchCapsule(query, { query = it }, onSearch = { vm.addRecentSearch(query) }) }
+        item(key = "search") { SearchCapsule(query, { query = it }, clean, onSearch = { vm.addRecentSearch(query) }) }
         if (query.isBlank()) {
             item(key = "tabs") {
                 GlassTabs(
@@ -169,6 +197,25 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
                 if (rows.isEmpty()) item(key = "noresults") { EmptyHero(stringResource(R.string.home_no_results), stringResource(R.string.home_no_results_body), accent = Candy.Sky) }
                 else panels(vm, "results", resultsTitle, rows, recent = false)
             }
+            // a file type picked from ⋯ and none of it here, though there are other files: say which
+            // type, and offer them all again (it used to say "No recent files", or "No PDFs" for any type)
+            rows.isEmpty() && kind != com.chethan616.clearpdf.engine.DocumentTypes.Kind.All && !(tab == 2 && !vm.hasFileAccess) && !(tab == 2 && vm.scanning) -> {
+                item(key = "nokind") {
+                    EmptyHero(
+                        stringResource(noneOf(kind)),
+                        stringResource(
+                            when (tab) {
+                                0 -> R.string.files_none_kind_recent
+                                1 -> R.string.files_none_kind_starred
+                                else -> R.string.files_none_kind_device
+                            },
+                        ),
+                        stringResource(R.string.files_show_all_types), Candy.Sky,
+                    ) { kind = com.chethan616.clearpdf.engine.DocumentTypes.Kind.All }
+                }
+                // Recent keeps its other places, as it does with files in it
+                if (tab == 0) item(key = "places") { Places(vm, onBrowse) { tab = 2 } }
+            }
             tab == 0 -> {
                 if (rows.isEmpty()) {
                     item(key = "empty0") { EmptyHero(stringResource(R.string.home_no_recent_title), stringResource(R.string.home_no_recent_body), stringResource(R.string.home_open_file), Candy.Tomato, onBrowse) }
@@ -187,11 +234,12 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
             else -> {
                 when {
                     !vm.hasFileAccess && rows.isEmpty() -> item(key = "noaccess") {
-                        EmptyHero(stringResource(R.string.home_device_files_title), stringResource(R.string.home_device_files_body_long), stringResource(R.string.home_add_folder), Candy.Sky) { vm.requestFileAccess() }
+                        EmptyHero(stringResource(R.string.home_device_files_title), stringResource(R.string.files_device_body), stringResource(R.string.home_add_folder), Candy.Sky) { vm.requestFileAccess() }
                     }
+                    // every file Artefact opens is listed here, not only PDFs
                     rows.isEmpty() -> item(key = "nopdfs") {
-                        if (vm.scanning) EmptyHero(stringResource(R.string.home_looking_for_pdfs), "", accent = Candy.Sky)
-                        else EmptyHero(stringResource(R.string.home_no_pdfs_title), stringResource(R.string.home_no_pdfs_body), stringResource(R.string.home_add_folder), Candy.Sky) { vm.requestFileAccess() }
+                        if (vm.scanning) EmptyHero(stringResource(R.string.files_looking), "", accent = Candy.Sky)
+                        else EmptyHero(stringResource(R.string.files_none_device_title), stringResource(R.string.files_none_device_body), stringResource(R.string.home_add_folder), Candy.Sky) { vm.requestFileAccess() }
                     }
                     else -> {
                         for ((folder, list) in rows.groupBy { it.location }) panels(vm, "f$folder", folder.ifEmpty { internal }, list, recent = false)
@@ -205,16 +253,22 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
     if (menuOpen) {
         val anchor = menuAnchor ?: Rect.Zero
         val items = buildList {
-            add(GlassMenuItem(stringResource(if (sortByName) R.string.home_sort_by_date else R.string.home_sort_by_name), LucideIcons.ArrowUpDown) { sortByName = !sortByName })
+            // three boxes, as sketched in #180: how they're sorted, which kind is shown, the folders
+            val sort = stringResource(R.string.files_menu_sort)
+            add(GlassMenuItem(stringResource(R.string.home_sort_by_date), if (!sortByName) LucideIcons.Check else LucideIcons.Clock, section = sort) { sortByName = false })
+            add(GlassMenuItem(stringResource(R.string.home_sort_by_name), if (sortByName) LucideIcons.Check else LucideIcons.ArrowUpDown, section = sort) { sortByName = true })
+            add(GlassMenuItem(stringResource(R.string.files_menu_reverse), LucideIcons.ArrowUpDown, section = sort, trail = com.chethan616.clearpdf.ui.glass.MenuTrail.Switch(reversed)) { reversed = !reversed })
             // show one kind of file: the one shown has a tick
+            val type = stringResource(R.string.files_menu_type)
             for (k in com.chethan616.clearpdf.engine.DocumentTypes.Kind.entries) {
-                add(GlassMenuItem(stringResource(k.label), if (k == kind) LucideIcons.Check else k.icon) { kind = k })
+                add(GlassMenuItem(stringResource(k.label), if (k == kind) LucideIcons.Check else k.icon, section = type) { kind = k })
             }
-            if (tab == 0 && vm.recentList.isNotEmpty()) add(GlassMenuItem(stringResource(R.string.home_clear_recent), LucideIcons.BrushCleaning) { confirmClear = true })
+            val more = stringResource(R.string.files_menu_folders)
+            if (tab == 0 && vm.recentList.isNotEmpty()) add(GlassMenuItem(stringResource(R.string.home_clear_recent), LucideIcons.BrushCleaning, section = more) { confirmClear = true })
             if (tab == 2) {
-                add(GlassMenuItem(stringResource(R.string.home_refresh), LucideIcons.RotateCw) { vm.scanLocal(force = true) })
-                add(GlassMenuItem(stringResource(R.string.home_add_folder), LucideIcons.FolderPlus) { vm.requestFileAccess() })
-                for ((tree, name) in vm.localFolders()) add(GlassMenuItem(stringResource(R.string.home_stop_listing, name), LucideIcons.FolderOpen) { vm.removeLocalFolder(tree) })
+                add(GlassMenuItem(stringResource(R.string.home_add_folder), LucideIcons.FolderPlus, section = more) { vm.requestFileAccess() })
+                add(GlassMenuItem(stringResource(R.string.home_refresh), LucideIcons.RotateCw, section = more) { vm.scanLocal(force = true) })
+                for ((tree, name) in vm.localFolders()) add(GlassMenuItem(stringResource(R.string.home_stop_listing, name), LucideIcons.FolderOpen, section = more) { vm.removeLocalFolder(tree) })
             }
         }
         GlassMenu(anchor = anchor, onDismiss = { menuOpen = false }, items = items)
@@ -235,13 +289,17 @@ fun FilesScreen(vm: AppViewModel, onBrowse: () -> Unit) {
     }
 }
 
-/** [rows] under an optional [title], in wash panels of at most [PanelRows]. */
+/** [rows] under an optional [title], in panels of at most [PanelRows]. */
 private fun LazyListScope.panels(vm: AppViewModel, key: String, title: String?, rows: List<FileRow>, recent: Boolean) {
     if (title != null) {
         item(key = "t-$key") {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom) {
-                Text(title, style = ClearType.Title, color = clear.ink, modifier = Modifier.weight(1f))
-                Text(rows.size.toString(), style = ClearType.Number, color = clear.inkFaint)
+                // straight on the wallpaper: the theme's ink, with the hero titles' glow under it so it
+                // reads over a picture too; the count is a figure to read, in full ink (#158)
+                val c = clear
+                val glow = !vm.cleanAppearance
+                Text(title, style = if (glow) ClearType.Title.glowing(c) else ClearType.Title, color = c.ink, modifier = Modifier.weight(1f))
+                Text(rows.size.toString(), style = if (glow) ClearType.Number.glowing(c) else ClearType.Number, color = c.ink)
             }
         }
     } else {
@@ -249,33 +307,41 @@ private fun LazyListScope.panels(vm: AppViewModel, key: String, title: String?, 
     }
     rows.chunked(PanelRows).forEachIndexed { i, chunk ->
         item(key = "p-$key-$i") {
-            WashPanel(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()) {
+            GlassListPanel(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth()) {
                 Spacer(Modifier.height(4.dp))
-                chunk.forEach { r -> FileListItem(vm, r, recent) }
+                chunk.forEachIndexed { index, r ->
+                    // a hairline between rows, from the name on (past the thumbnail)
+                    if (index > 0) HorizontalDivider(Modifier.padding(start = if (vm.cleanAppearance) 14.dp else 68.dp, end = 14.dp), color = clear.line)
+                    FileListItem(vm, r, recent)
+                }
                 Spacer(Modifier.height(4.dp))
             }
         }
     }
 }
 
-/** The search capsule: glass, a candy cursor, a clear button. */
+/** The Files search capsule, including its clear button and IME search action. */
 @Composable
-private fun SearchCapsule(query: String, onQuery: (String) -> Unit, onSearch: () -> Unit) {
+private fun SearchCapsule(query: String, onQuery: (String) -> Unit, clean: Boolean, onSearch: () -> Unit) {
     val c = clear
     val hint = stringResource(R.string.home_search_your_files)
     Row(
-        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().height(52.dp).glass(Capsule, blur = 4.dp).padding(start = 18.dp, end = 6.dp),
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth().height(52.dp)
+            // the same liquid glass as the list below it, frosted and dimmed so the words read (#158)
+            .then(if (clean) Modifier.background(c.solidPanel, Capsule) else Modifier.glass(Capsule, blur = 10.dp, dim = glassDim()))
+            .padding(start = 18.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(LucideIcons.Search, null, tint = c.inkSoft, modifier = Modifier.size(20.dp))
+        Icon(LucideIcons.Search, null, tint = c.ink.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
         BasicTextField(
             value = query, onValueChange = onQuery, singleLine = true,
-            textStyle = ClearType.Body.copy(color = c.ink), cursorBrush = SolidColor(Candy.Tomato),
+            textStyle = ClearType.Body.copy(color = c.ink, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), cursorBrush = SolidColor(Candy.Tomato),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-            modifier = Modifier.weight(1f),
-            decorationBox = { inner -> Box { if (query.isEmpty()) Text(hint, style = ClearType.Body, color = c.inkFaint); inner() } },
+            modifier = Modifier.weight(1f).typingLayer(),
+            // the hint near the ink and semibold, not a grey that the wallpaper swallows
+            decorationBox = { inner -> Box { if (query.isEmpty()) Text(hint, style = ClearType.BodyStrong, color = if (clean) c.inkSoft else c.ink.copy(alpha = 0.80f)); inner() } },
         )
         if (query.isNotEmpty()) {
             Box(Modifier.size(40.dp).pressable({ onQuery("") }), contentAlignment = Alignment.Center) {
@@ -304,8 +370,8 @@ private fun SelectionHeader(vm: AppViewModel, recent: Boolean, onDelete: () -> U
 @Composable
 private fun Places(vm: AppViewModel, onBrowse: () -> Unit, onDevice: () -> Unit) {
     Column {
-        Text(stringResource(R.string.files_places), style = ClearType.Title, color = clear.ink, modifier = Modifier.padding(start = 24.dp, top = 26.dp, bottom = 8.dp))
-        WashPanel(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
+        Text(stringResource(R.string.files_places), style = if (vm.cleanAppearance) ClearType.Title else ClearType.Title.glowing(clear), color = clear.ink, modifier = Modifier.padding(start = 24.dp, top = 26.dp, bottom = 8.dp))
+        GlassListPanel(Modifier.padding(horizontal = 16.dp).fillMaxWidth()) {
             Spacer(Modifier.height(4.dp))
             PlaceRow(LucideIcons.Smartphone, stringResource(R.string.home_on_this_device), Candy.Sky, onDevice)
             PlaceRow(LucideIcons.Images, stringResource(R.string.home_photos), Candy.Lemon) { vm.pickPhotosToPdf() }

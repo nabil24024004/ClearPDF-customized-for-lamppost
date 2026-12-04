@@ -46,8 +46,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -82,6 +85,7 @@ import com.chethan616.clearpdf.notes.NoteKind
 import com.chethan616.clearpdf.notes.checkItem
 import com.chethan616.clearpdf.ui.AppViewModel
 import com.chethan616.clearpdf.ui.LucideIcons
+import com.chethan616.clearpdf.ui.screenColumn
 import com.chethan616.clearpdf.ui.glass.GlassCircle
 import com.chethan616.clearpdf.ui.glass.GlassIcon
 import com.chethan616.clearpdf.ui.glass.GlassMenu
@@ -131,16 +135,29 @@ fun NoteEditor(vm: AppViewModel, id: String) {
     val seed = remember(id) { note.title to note.body }
     val reading = note.thought != 0L && title.text == seed.first && body.text == seed.second && note.images.isEmpty()
 
+    // the items as this editor last wrote them: any other change to the list was made elsewhere
+    val written = remember(id) { arrayOf(note.items) }
+
     fun commit() {
         val n = vm.notes.get(id) ?: return
         if (n.title != title.text || n.body != body.text || n.items != items) vm.notes.put(n.copy(title = title.text, body = body.text, items = items))
+        written[0] = items
     }
     LaunchedEffect(title.text, body.text, items) { commit() }
+    // ticked, added or deleted elsewhere while this was open (Quick to-do #206, a widget): shown here, not written over
+    LaunchedEffect(note.items) {
+        val now = vm.notes.get(id)?.items ?: return@LaunchedEffect
+        if (now != written[0] && now != items) {
+            items = now
+            written[0] = now
+        }
+    }
     LaunchedEffect(id) { if (note.isEmpty) runCatching { titleFocus.requestFocus() } }
 
     Box(Modifier.fillMaxSize()) {
+        ReadingVeil()
         LazyColumn(
-            Modifier.fillMaxSize().imePadding(),
+            Modifier.fillMaxSize().screenColumn().imePadding(),
             contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 140.dp),
         ) {
             item(key = "top") {
@@ -159,7 +176,7 @@ fun NoteEditor(vm: AppViewModel, id: String) {
             item(key = "title") {
                 BasicTextField(
                     title, { title = it },
-                    textStyle = ClearType.Headline.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, color = c.ink),
+                    textStyle = ClearType.Headline.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold, color = c.ink, shadow = legibleShadow(c)),
                     cursorBrush = SolidColor(Candy.Sky),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                     keyboardActions = KeyboardActions(onNext = {
@@ -173,7 +190,8 @@ fun NoteEditor(vm: AppViewModel, id: String) {
                     modifier = Modifier.fillMaxWidth().padding(top = 34.dp).focusRequester(titleFocus),
                     decorationBox = { inner ->
                         Box {
-                            if (title.text.isEmpty()) Text(stringResource(if (isList) R.string.notes_list_title_hint else R.string.notes_title_hint), style = ClearType.Headline.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.ExtraBold), color = c.ink.copy(alpha = 0.32f))
+                            // told from typed text by its weight, not only by faintness
+                            if (title.text.isEmpty()) Text(stringResource(if (isList) R.string.notes_list_title_hint else R.string.notes_title_hint), style = ClearType.Headline.copy(fontSize = 34.sp, lineHeight = 40.sp, fontWeight = FontWeight.SemiBold, shadow = legibleShadow(c)), color = c.ink.copy(alpha = 0.62f))
                             inner()
                         }
                     },
@@ -182,7 +200,7 @@ fun NoteEditor(vm: AppViewModel, id: String) {
             item(key = "date") {
                 Text(
                     DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(note.updated)),
-                    style = ClearType.Caption, color = c.ink.copy(alpha = 0.5f), modifier = Modifier.padding(top = 10.dp, bottom = 18.dp),
+                    style = ClearType.Caption.copy(fontSize = 13.sp, shadow = legibleShadow(c)), color = c.ink.copy(alpha = 0.75f), modifier = Modifier.padding(top = 10.dp, bottom = 18.dp),
                 )
             }
             if (isList) {
@@ -210,16 +228,16 @@ fun NoteEditor(vm: AppViewModel, id: String) {
                         Modifier.fillMaxWidth().padding(top = 6.dp).pressable({ val n = checkItem(""); items = items + n; focusItem = n.id }).padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(LucideIcons.Plus, null, tint = c.ink.copy(alpha = 0.55f), modifier = Modifier.size(24.dp))
+                        Icon(LucideIcons.Plus, null, tint = c.ink.copy(alpha = 0.75f), modifier = Modifier.size(24.dp))
                         Spacer(Modifier.width(12.dp))
-                        Text(stringResource(R.string.notes_add_item), style = ClearType.Body.copy(fontSize = 17.sp), color = c.ink.copy(alpha = 0.55f))
+                        Text(stringResource(R.string.notes_add_item), style = ClearType.Body.copy(fontSize = 17.sp, shadow = legibleShadow(c)), color = c.ink.copy(alpha = 0.75f))
                     }
                 }
             } else {
                 item(key = "body") {
                     BasicTextField(
                         body, { body = it },
-                        textStyle = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 30.sp, color = c.ink.copy(alpha = 0.86f)),
+                        textStyle = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 30.sp, color = c.ink.copy(alpha = 0.94f), shadow = legibleShadow(c)),
                         cursorBrush = SolidColor(Candy.Sky),
                         visualTransformation = MarkdownLite(c.ink),
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
@@ -227,12 +245,12 @@ fun NoteEditor(vm: AppViewModel, id: String) {
                         decorationBox = { inner ->
                             Column {
                                 Box {
-                                    if (body.text.isEmpty()) Text(stringResource(R.string.notes_body_hint), style = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 30.sp), color = c.ink.copy(alpha = 0.38f))
+                                    if (body.text.isEmpty()) Text(stringResource(R.string.notes_body_hint), style = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 30.sp, shadow = legibleShadow(c)), color = c.ink.copy(alpha = 0.66f))
                                     inner()
                                 }
                                 if (reading) {
                                     Text(
-                                        stringResource(R.string.notes_body_hint), style = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 30.sp), color = c.ink.copy(alpha = 0.38f),
+                                        stringResource(R.string.notes_body_hint), style = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 30.sp, shadow = legibleShadow(c)), color = c.ink.copy(alpha = 0.66f),
                                         modifier = Modifier.padding(top = 30.dp).pressable({
                                             val text = body.text + "\n\n"
                                             body = TextFieldValue(text, TextRange(text.length))
@@ -306,6 +324,40 @@ fun NoteEditor(vm: AppViewModel, id: String) {
     }
 }
 
+/**
+ * A soft shade under the editor's words: over a wallpaper with fine detail (the skeleton's wings and
+ * chains) the veil alone can leave a letter broken up, and a shadow binds it back together. Of the
+ * opposite tone to the ink: dark under the dark theme's light words, light under the light theme's
+ * dark ones (a black shade made those look heavier and smudged). None in Clean, whose page is solid.
+ */
+internal fun legibleShadow(c: com.chethan616.clearpdf.ui.theme.ClearColors): Shadow? =
+    if (c.clean) null
+    else if (c.dark) Shadow(Color.Black.copy(alpha = 0.35f), Offset(0f, 1.5f), 6f)
+    else Shadow(Color.White.copy(alpha = 0.6f), Offset(0f, 1.5f), 8f)
+
+/**
+ * A reading veil over the wallpaper, behind the editor's words only: the light ink sits on a calmer
+ * surface without the wallpaper leaving. Only over a picture of the user's own (a bright one is what
+ * washed the words out): the app's own wallpapers are calm and keep their look. Steady: read from the
+ * window's sampler, the veil darkened what it read, read darker, eased off, and stepped as it settled.
+ * Not in the light theme (whose ink is dark) or Clean appearance (already a solid page).
+ */
+@Composable
+internal fun ReadingVeil() {
+    val c = clear
+    if (c.clean || !c.dark || com.chethan616.clearpdf.ui.glass.GlassSettings.wallpaper != com.chethan616.clearpdf.ui.glass.Wallpaper.Custom) return
+    val top = 0.42f
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(
+                0f to Color.Black.copy(alpha = top),
+                0.6f to Color.Black.copy(alpha = top * 0.88f),
+                1f to Color.Black.copy(alpha = top * 0.45f),
+            )
+        )
+    )
+}
+
 /** A list item being written: its round tick and its words; Enter makes the next, Backspace on nothing removes it. */
 @Composable
 private fun ItemRow(item: CheckItem, focus: Boolean, onChange: (String) -> Unit, onToggle: () -> Unit, onNext: () -> Unit, onRemove: () -> Unit) {
@@ -333,7 +385,7 @@ private fun ItemRow(item: CheckItem, focus: Boolean, onChange: (String) -> Unit,
                     onChange(v.text)
                 }
             },
-            textStyle = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 26.sp, color = ink, textDecoration = if (item.done) TextDecoration.LineThrough else null),
+            textStyle = ClearType.Body.copy(fontSize = 18.sp, lineHeight = 26.sp, color = ink, textDecoration = if (item.done) TextDecoration.LineThrough else null, shadow = legibleShadow(c)),
             cursorBrush = SolidColor(Candy.Mint),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
             keyboardActions = KeyboardActions(onNext = { onNext() }),

@@ -1,5 +1,17 @@
 package com.chethan616.clearpdf.ui.home
 
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.chethan616.clearpdf.ui.glass.GlassPill
+import com.chethan616.clearpdf.ui.glass.GlassDialog
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import com.chethan616.clearpdf.ui.glass.cleanFloatingSurface
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
@@ -236,7 +248,34 @@ fun BoxScope.CreateDock(
         )
     }
     // composed while the scrim is still fading, so the items can fold back into the +
-    if (fanShown) Fan(vm, desk, desk.fanOpen, onBrowse)
+    var qrResult by rememberSaveable { mutableStateOf<String?>(null) }
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result -> qrResult = result.contents }
+    val prompt = stringResource(R.string.qr_scan_prompt)
+    if (fanShown) Fan(vm, desk, desk.fanOpen, onBrowse) {
+        scanner.launch(ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            .setPrompt(prompt).setBeepEnabled(false).setOrientationLocked(false))
+    }
+    qrResult?.let { result ->
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        GlassDialog(
+            onDismiss = { qrResult = null }, title = stringResource(R.string.qr_scanner),
+            confirm = stringResource(R.string.viewer_copy_text),
+            onConfirm = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(result)); qrResult = null },
+            dismiss = stringResource(R.string.common_done),
+        ) {
+            SelectionContainer {
+                Text(result, color = c.ink, style = ClearType.Body)
+            }
+            remember(result) { scannedWebLink(result) }?.let { address ->
+                Spacer(Modifier.height(12.dp))
+                GlassPill(onClick = {
+                    vm.intents.trySend(Intent(Intent.ACTION_VIEW, Uri.parse(address).normalizeScheme()))
+                }) {
+                    Text(stringResource(R.string.sheet_open_link), color = c.ink, style = ClearType.BodyStrong)
+                }
+            }
+        }
+    }
 
     // the recorder stays drawn while the capsule shrinks back
     val rec = desk.recorder
@@ -275,9 +314,9 @@ fun BoxScope.CreateDock(
                     desk.haptics?.play(if (desk.fanOpen) Feel.Rise else Feel.Fall)
                 }
                 GlassCircle(
-                    onClick = { if (desk.recorder == null) desk.startRecording(vm) }, tap = null, size = 54.dp, surface = Color.White.copy(alpha = 0.30f),
+                    onClick = { if (desk.recorder == null) desk.startRecording(vm) }, tap = null, size = 54.dp, surface = if (c.clean) c.solidPanel else Color.White.copy(alpha = 0.30f),
                     label = stringResource(R.string.create_voice),
-                ) { GlassIcon(LucideIcons.Mic, null, Modifier.size(22.dp), tint = DockInk) }
+                ) { GlassIcon(LucideIcons.Mic, null, Modifier.size(22.dp), tint = if (c.clean) c.ink else DockInk) }
             }
             shown?.let { r ->
                 Box(
@@ -308,9 +347,17 @@ fun BoxScope.CreateDock(
             }
             .onGloballyPositioned { if (into.value == 0f) dockBottom[0] = it.boundsInWindow().bottom }
             // the very glass of the Back and menu buttons; the recorder darkens it so its white reads
-            .glass(Capsule, c.glass, blur = 3.dp, lensHeight = 14.dp, lensAmount = 26.dp)
+            .then(
+                if (c.clean) Modifier.cleanFloatingSurface(Capsule)
+                else Modifier.glass(Capsule, c.glass, blur = 3.dp, lensHeight = 14.dp, lensAmount = 26.dp),
+            )
             .graphicsLayer { clip = true; shape = Capsule }
-            .drawBehind { drawRect(c.capsule, alpha = lerp(0.5f, 1.9f, morph.value.coerceIn(0f, 1f)).coerceAtMost(1f)) }
+            .drawBehind {
+                if (!c.clean || shown != null) {
+                    val opacity = lerp(0.5f, 1.9f, morph.value.coerceIn(0f, 1f)).coerceAtMost(1f)
+                    drawRect(if (c.clean) DockInk else c.capsule, alpha = opacity)
+                }
+            }
             .padding(6.dp),
     ) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
@@ -365,9 +412,12 @@ private fun PlusButton(open: Boolean, onClick: () -> Unit) {
 /** A way to make something, in the fan. */
 private class FanItem(val icon: ImageVector, val label: String, val accent: Color, val go: () -> Unit)
 
+/** How far past rest the fan's springiest chip may swing (Settings ▸ Motion at its bounciest), kept clear above it. */
+private val FanSwingRoom = 32.dp
+
 /** The fan: the ways to make something, rising from the + one after another. */
 @Composable
-private fun BoxScope.Fan(vm: AppViewModel, desk: DeskState, open: Boolean, onBrowse: () -> Unit) {
+private fun BoxScope.Fan(vm: AppViewModel, desk: DeskState, open: Boolean, onBrowse: () -> Unit, onScanQr: () -> Unit) {
     val c = clear
     // glass bodies: the Back button's glass, with enough body that the label reads over the desk
     val body = c.frost.copy(alpha = c.frost.alpha * if (c.dark) 0.40f else 0.32f)
@@ -379,6 +429,9 @@ private fun BoxScope.Fan(vm: AppViewModel, desk: DeskState, open: Boolean, onBro
         FanItem(LucideIcons.SquarePen, stringResource(R.string.create_note), Candy.Sky, go { vm.newNote(NoteKind.Text) }),
         FanItem(LucideIcons.ListChecks, stringResource(R.string.create_list), Candy.Mint, go { vm.newNote(NoteKind.List) }),
         FanItem(LucideIcons.Network, stringResource(R.string.create_mindmap), Candy.Grape, go { vm.newNote(NoteKind.Map) }),
+        // a folder for them (#192): named, then it opens
+        FanItem(LucideIcons.FolderPlus, stringResource(R.string.folder_new), Candy.Lime, go { vm.folderNaming = FolderNaming() }),
+        FanItem(LucideIcons.QrCodeScanner, stringResource(R.string.qr_scanner), Candy.Sky, go(onScanQr)),
         FanItem(ToolCatalog.Scan.icon, stringResource(ToolCatalog.Scan.label), Candy.Tomato, go { ToolCatalog.Scan.go(vm) }),
         FanItem(LucideIcons.FolderOpen, stringResource(R.string.home_open_file), Candy.Grape, go(onBrowse)),
         FanItem(LucideIcons.Images, stringResource(R.string.desk_photos_to_pdf), Candy.Tangerine, go { vm.pickPhotosToPdf() }),
@@ -387,10 +440,13 @@ private fun BoxScope.Fan(vm: AppViewModel, desk: DeskState, open: Boolean, onBro
     val haptics = LocalHaptics.current
     LaunchedEffect(open) { if (open) { delay(60); haptics?.cascade(items.size) } }
     Column(
-        Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp),
+        Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // room above the top chip for its spring to swing past rest: the column scrolls, so it clips
+        // to its own bounds, and the top chip ("New note") was cut at the top of its bounce
+        Spacer(Modifier.height(FanSwingRoom))
         items.forEachIndexed { i, item -> FanChip(item, i, items.size, open, body) }
     }
 }

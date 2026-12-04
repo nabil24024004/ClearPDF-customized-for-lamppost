@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -81,6 +82,7 @@ import com.chethan616.clearpdf.ui.glass.LocalGlassOverlayHost
 import com.chethan616.clearpdf.ui.glass.ProvideGlassHaptics
 import com.chethan616.clearpdf.ui.glass.pressable
 import com.chethan616.clearpdf.ui.mascot.Mascot
+import com.chethan616.clearpdf.ui.notes.markdownBlocks
 import com.chethan616.clearpdf.ui.mascot.MascotMood
 import com.chethan616.clearpdf.ui.theme.Candy
 import com.chethan616.clearpdf.ui.theme.ClearTheme
@@ -191,6 +193,7 @@ private fun Preview(
     }
     BackHandler { close() }
 
+    val large = com.chethan616.clearpdf.ui.largeScreen()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val fullH = constraints.maxHeight.toFloat()
         val navPx = WindowInsets.navigationBars.getBottom(density).toFloat()
@@ -223,6 +226,8 @@ private fun Preview(
                     scaleY = scaleX
                 }
                 .padding(start = 10.dp, end = 10.dp, bottom = with(density) { (margin + navPx).toDp() })
+                // a phone-width card in the middle of a larger screen (#157), not a page as wide as the tablet
+                .then(if (large) Modifier.widthIn(max = com.chethan616.clearpdf.ui.ReadableWidth) else Modifier)
                 .fillMaxWidth()
                 .height(with(density) { cardH.toDp() })
                 .clip(com.chethan616.clearpdf.ui.glass.Squircle(corner))
@@ -240,6 +245,7 @@ private fun Preview(
                             is PreviewState.Ready -> Pages(s, paper)
                             is PreviewState.Picture -> PictureView(s)
                             is PreviewState.Map -> MapView(s)
+                            is PreviewState.Markdown -> MarkdownView(s)
                             is PreviewState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { GlassLoader(size = 72.dp) }
                             is PreviewState.Password -> PasswordCard(s, onPassword)
                             is PreviewState.Failed -> FailedCard(s.message) { close() }
@@ -267,7 +273,7 @@ private fun Preview(
                     onClose = ::close, onShare = onShare, onOpenWith = onOpenWith,
                     onSaveCopy = { onSaveCopy { toast = it } },
                 )
-                if (state is PreviewState.Ready || state is PreviewState.Picture || state is PreviewState.Map) {
+                if (state is PreviewState.Ready || state is PreviewState.Picture || state is PreviewState.Map || state is PreviewState.Markdown) {
                     val picture = state is PreviewState.Picture
                     GlassPill(
                         onClick = ::open, tint = Candy.Sky, height = 50.dp, horizontalPadding = 30.dp,
@@ -286,6 +292,17 @@ private fun Preview(
                 overlays?.let { GlassOverlayLayer(it) }
             }
         }
+    }
+}
+
+/** A Markdown file's note, scrolling under the header; its links are not followed from here. */
+@Composable
+private fun MarkdownView(s: PreviewState.Markdown) {
+    androidx.compose.foundation.lazy.LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 24.dp, end = 24.dp, top = HeaderHeight, bottom = 96.dp),
+    ) {
+        markdownBlocks(s.doc, null) {}
     }
 }
 
@@ -420,6 +437,7 @@ private fun Header(
     val ready = state as? PreviewState.Ready
     val picture = state as? PreviewState.Picture
     val map = state as? PreviewState.Map
+    val note = state as? PreviewState.Markdown
     Column(
         modifier.fillMaxWidth()
             .background(Brush.verticalGradient(0f to paper, 0.74f to paper, 1f to paper.copy(alpha = 0f)))
@@ -440,12 +458,18 @@ private fun Header(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    (ready?.name ?: picture?.name ?: map?.name)?.let(com.chethan616.clearpdf.engine.DocumentTypes::title) ?: stringResource(R.string.preview_title),
+                    (ready?.name ?: picture?.name ?: map?.name ?: note?.name)?.let(com.chethan616.clearpdf.engine.DocumentTypes::title) ?: stringResource(R.string.preview_title),
                     style = ClearType.BodyStrong, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 if (ready != null) {
                     Text(
-                        listOf("PDF", androidx.compose.ui.res.pluralStringResource(R.plurals.preview_pages, ready.info.pages.size, ready.info.pages.size), formatSize(ready.size)).joinToString("  ·  "),
+                        // the file's own type (a workbook said "PDF · 1 page"); a sheet's rendered pages mean nothing
+                        listOfNotNull(
+                            com.chethan616.clearpdf.ui.desk.kindBadge(ready.name).first,
+                            androidx.compose.ui.res.pluralStringResource(R.plurals.preview_pages, ready.info.pages.size, ready.info.pages.size)
+                                .takeIf { com.chethan616.clearpdf.engine.DocumentTypes.kindOf(ready.name) != com.chethan616.clearpdf.engine.DocumentTypes.Kind.Sheets },
+                            formatSize(ready.size),
+                        ).joinToString("  ·  "),
                         style = ClearType.Caption, color = c.inkSoft, maxLines = 1,
                     )
                 }
@@ -456,6 +480,12 @@ private fun Header(
                         style = ClearType.Caption, color = c.inkSoft, maxLines = 1,
                     )
                 }
+                if (note != null) {
+                    Text(
+                        listOf("Markdown", formatSize(note.size)).joinToString("  ·  "),
+                        style = ClearType.Caption, color = c.inkSoft, maxLines = 1,
+                    )
+                }
                 if (picture != null) {
                     Text(
                         listOf(picture.name.substringAfterLast('.').uppercase(), "${picture.width} × ${picture.height}", formatSize(picture.size)).joinToString("  ·  "),
@@ -463,7 +493,7 @@ private fun Header(
                     )
                 }
             }
-            if (ready != null || picture != null || map != null) {
+            if (ready != null || picture != null || map != null || note != null) {
                 // the app's liquid glass buttons (More opens its menu out of itself, as everywhere)
                 com.chethan616.clearpdf.ui.glass.GlassCircle(
                     onClick = { menu = true }, size = 38.dp, label = stringResource(R.string.common_more_options), ink = c.ink,

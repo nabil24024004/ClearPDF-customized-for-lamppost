@@ -36,6 +36,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import com.chethan616.clearpdf.ui.theme.clear
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -49,8 +50,8 @@ import kotlin.coroutines.resume
  * white page, one over the dark desk beside it, a photo, book mode's letterbox).
  *
  * How: while at least one control asks, the window is copied, scaled down, a few times a second,
- * and only after it actually drew something new. A control samples the corners of its own box,
- * which sit outside its round or capsule glass, so its own ink never feeds back into the reading.
+ * and only after it actually drew something new. A control reads a ring just outside its own box
+ * ([InkFrame.ringLuminance]), so its own glass and ink never feed back into the reading.
  * Before Android 8 (no window PixelCopy) every control keeps the ink its screen gives it.
  */
 @Stable
@@ -120,22 +121,45 @@ internal class InkFrame(
     }
 
     /**
-     * Luminance just outside [box], [gap] pixels clear of it on every side and corner: what the
-     * glass sits on, with none of the glass itself in the reading. (Read at its own rim, a control
-     * saw its own light: it brightened, read brighter, brightened again, and so breathed on a page
-     * that never changed.)
+     * What [box] sits on: the median luminance of a ring [gap] pixels clear of it on every side, read
+     * about every pixel of the small copy all the way round. None of the glass itself is in the
+     * reading (read at its own rim, a control saw its own light: it brightened, read brighter,
+     * brightened again, and so breathed on a page that never changed).
+     *
+     * The median, not a mean of a few points: eight points used to decide it, and over a page of
+     * print three or four of them landing on letters turned a button's ink white on a white page
+     * (#141); a wide bar read only at its two ends took the dark desk beside a page narrower than the
+     * screen for what it sat on, and its glyphs went white over the page (#185). Round the whole
+     * ring, print is a few dark pixels among the paper and the desk at a bar's ends a small share
+     * of it, so the reading is what most of the control stands on.
      */
-    fun outsideLuminance(box: Rect, gap: Float): Float {
-        val cx = box.center.x
-        val cy = box.center.y
+    fun ringLuminance(box: Rect, gap: Float): Float {
         val l = box.left - gap
         val t = box.top - gap
-        val r = box.right + gap
-        val b = box.bottom + gap
-        val sum = luminanceAt(l, cy) + luminanceAt(r, cy) + luminanceAt(cx, t) + luminanceAt(cx, b) +
-            luminanceAt(l, t) + luminanceAt(r, t) + luminanceAt(l, b) + luminanceAt(r, b)
-        return (sum / 8.0).toFloat()
+        val w = box.width + 2 * gap
+        val h = box.height + 2 * gap
+        // about one sample per pixel of the small copy, no more than RING_MAX in all
+        val step = maxOf(1f / scaleX, 1f / scaleY, 2f * (w + h) / RING_MAX)
+        val nx = (w / step).toInt().coerceAtLeast(1)
+        val ny = (h / step).toInt().coerceAtLeast(1)
+        val s = FloatArray(2 * (nx + ny))
+        var n = 0
+        for (i in 0 until nx) {
+            val x = l + w * (i + 0.5f) / nx
+            s[n++] = luminanceAt(x, t).toFloat()
+            s[n++] = luminanceAt(x, t + h).toFloat()
+        }
+        for (j in 0 until ny) {
+            val y = t + h * (j + 0.5f) / ny
+            s[n++] = luminanceAt(l, y).toFloat()
+            s[n++] = luminanceAt(l + w, y).toFloat()
+        }
+        s.sort()
+        return s[n / 2]
     }
+
+    /** What the glass of [box] sits on ([ringLuminance]), the reading its frost and wash adapt to. */
+    fun outsideLuminance(box: Rect, gap: Float): Float = ringLuminance(box, gap)
 
     /** The whole window's luminance, from a spread of its pixels. */
     fun average(): Float {
@@ -152,17 +176,25 @@ internal class InkFrame(
     }
 
     /**
-     * Luminance around [box]: just inside its four corners (outside the rounded glass), plus, at
-     * double weight, just outside its left and right edges level with its centre, where the icon
-     * itself sits. A control straddling a page edge so follows what is beside its glyph.
+     * How much the ground round [box] jumps between light and dark: the spread of a few samples just
+     * inside its corners and beside it. Print (black on white) spreads wide; the aurora, a photo's
+     * sky, a blank page don't.
      */
-    fun cornerLuminance(box: Rect, inset: Float): Float {
+    fun cornerSpread(box: Rect, inset: Float): Float {
         val d = inset.coerceAtMost(minOf(box.width, box.height) * 0.14f)
-        val corners = luminanceAt(box.left + d, box.top + d) + luminanceAt(box.right - d, box.top + d) +
-            luminanceAt(box.left + d, box.bottom - d) + luminanceAt(box.right - d, box.bottom - d)
         val cy = box.center.y
-        val sides = luminanceAt(box.left - d * 0.6f, cy) + luminanceAt(box.right + d * 0.6f, cy)
-        return ((corners + 2 * sides) / 8.0).toFloat()
+        val s = doubleArrayOf(
+            luminanceAt(box.left + d, box.top + d), luminanceAt(box.right - d, box.top + d),
+            luminanceAt(box.left + d, box.bottom - d), luminanceAt(box.right - d, box.bottom - d),
+            luminanceAt(box.left - d * 0.6f, cy), luminanceAt(box.right + d * 0.6f, cy),
+            luminanceAt(box.center.x, box.top + d), luminanceAt(box.center.x, box.bottom - d),
+        )
+        return (s.max() - s.min()).toFloat()
+    }
+
+    private companion object {
+        // the most samples one ring takes: a bar across a tablet still costs a few hundred reads
+        const val RING_MAX = 320f
     }
 }
 
@@ -183,7 +215,7 @@ fun ProvideScreenInk(enabled: Boolean = true, content: @Composable () -> Unit) {
     val view = LocalView.current
     val window = remember(view) { view.context.findActivity()?.window }
     val sampler = remember { ScreenInkSampler() }
-    val runs = enabled && above == null && window != null
+    val runs = enabled && !clear.clean && above == null && window != null
     if (runs && window != null) LaunchedEffect(window, view) { sampler.run(window, view) }
     CompositionLocalProvider(LocalScreenInk provides (above ?: if (runs) sampler else null), content = content)
 }
@@ -210,7 +242,7 @@ class SurroundLuminance internal constructor(initial: Float) {
 fun rememberSurroundLuminance(): SurroundLuminance? {
     val sampler = LocalScreenInk.current
     if (!GlassSettings.adaptive || sampler == null) return null
-    val dark = com.chethan616.clearpdf.ui.theme.clear.dark
+    val dark = clear.dark
     val state = remember { SurroundLuminance(sampler.frame?.average() ?: if (dark) 0.14f else 0.86f) }
     val gap = with(LocalDensity.current) { 7.dp.toPx() }
     val overlays = LocalGlassOverlayHost.current
@@ -238,10 +270,16 @@ fun rememberSurroundLuminance(): SurroundLuminance? {
     return state
 }
 
-/** One control's ink: put [modifier] on the control (first, so it measures the resting box). */
-class InkProbe(val modifier: Modifier, val color: Color) {
+/**
+ * One control's ink: put [modifier] on the control (first, so it measures the resting box). [edge] is
+ * the hairline its glass takes over a near-white page, where its white rim light alone leaves no edge.
+ */
+class InkProbe(val modifier: Modifier, val color: Color, val edge: Color = Color.Unspecified, val lift: Float = 0f) {
     val soft: Color get() = color.copy(alpha = 0.62f)
 }
+
+/** The hairline's full strength over a page ([InkProbe.edge]); its share of it says how much on one a control is. */
+const val PageEdgeAlpha = 0.14f
 
 /** Ink over a light background. */
 val InkOnLight = Color(0xFF15171C)
@@ -257,6 +295,10 @@ fun rememberAdaptiveInk(fallback: Color): InkProbe {
     val fallbackOnLight = fallback.luminance() < 0.5f
     var onLight by remember { mutableStateOf(fallbackOnLight) }
     var measured by remember { mutableStateOf(false) }
+    // over a page (near white), not merely over light: the light theme's aurora stays edgeless
+    var onPage by remember { mutableStateOf(false) }
+    // over light print (light, and jumping between black and white): its glass is lifted ([pageLift])
+    var onPrint by remember { mutableStateOf(false) }
     val box = remember { arrayOfNulls<Rect>(1) }
     val currentFallback by rememberUpdatedState(fallbackOnLight)
     val inset = with(LocalDensity.current) { 5.dp.toPx() }
@@ -272,7 +314,7 @@ fun rememberAdaptiveInk(fallback: Color): InkProbe {
                 if (frame == null || b == null || b.width <= 0f || b.height <= 0f) return@collect
                 // a menu lying over a button is not what the button stands on: its ink holds
                 if (measured && overlays != null && overlays.entries.isNotEmpty()) return@collect
-                val lum = frame.cornerLuminance(b, inset)
+                val lum = frame.ringLuminance(b, inset)
                 // Hysteresis, so a control over a mid-grey picture doesn't flicker.
                 onLight = when {
                     !measured -> lum > 0.60f
@@ -280,6 +322,9 @@ fun rememberAdaptiveInk(fallback: Color): InkProbe {
                     lum < 0.58f -> false
                     else -> onLight
                 }
+                onPage = if (onPage) lum > 0.86f else lum > 0.92f
+                val spread = frame.cornerSpread(b, inset)
+                onPrint = if (onPrint) lum > 0.5f && spread > 0.1f else lum > 0.55f && spread > 0.14f
                 measured = true
             }
         }
@@ -291,8 +336,13 @@ fun rememberAdaptiveInk(fallback: Color): InkProbe {
         else -> Color.White
     }
     val color by animateColorAsState(target, tween(200), label = "adaptiveInk")
+    // the hairline over a white page, and over light print too, where the lifted glass is white on white
+    // both only with Adaptive luminance on (Settings ▸ Liquid glass): off, a control is the preset's glass
+    val adaptive = GlassSettings.adaptive
+    val edgeAlpha by androidx.compose.animation.core.animateFloatAsState(if (adaptive && sampler != null && measured && (onPage || onPrint)) PageEdgeAlpha else 0f, tween(200), label = "adaptiveEdge")
+    val lift by androidx.compose.animation.core.animateFloatAsState(if (adaptive && sampler != null && measured && onPrint) 1f else 0f, tween(260), label = "adaptiveLift")
     val modifier = remember { Modifier.onGloballyPositioned { box[0] = it.boundsInWindow() } }
-    return InkProbe(modifier, color)
+    return InkProbe(modifier, color, if (edgeAlpha > 0.005f) Color.Black.copy(alpha = edgeAlpha) else Color.Unspecified, lift)
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -307,4 +357,5 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  */
 @Composable
 fun rememberGlassInk(fallback: Color): InkProbe =
-    if (LocalScreenInk.current != null) rememberAdaptiveInk(fallback) else remember(fallback) { InkProbe(Modifier, fallback) }
+    if (solidGlass) InkProbe(Modifier, clear.ink)
+    else if (LocalScreenInk.current != null) rememberAdaptiveInk(fallback) else remember(fallback) { InkProbe(Modifier, fallback) }

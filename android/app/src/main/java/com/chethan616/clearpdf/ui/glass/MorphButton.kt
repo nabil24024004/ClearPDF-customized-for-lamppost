@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.graphicsLayer
@@ -49,14 +48,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
-import com.chethan616.clearpdf.ui.theme.Candy
-import com.chethan616.clearpdf.ui.theme.ClearType
 import com.chethan616.clearpdf.ui.theme.clear
 import kotlin.math.max
 import kotlin.math.min
@@ -119,7 +115,9 @@ fun MorphButtonSurface(
     maxHeight: Dp = 480.dp,
     icon: (@Composable () -> Unit)? = null,
 ) = MorphButtonSurface(anchor, open, onDismiss, onGone, menuWidth, maxHeight, icon) { shut, choose ->
-    items.forEach { item -> MorphMenuRow(item, shut) { choose(item.onClick) } }
+    // the surface runs the row's action once its glass has folded back into the button, and only once
+    var picked by remember { mutableStateOf(false) }
+    MenuRows(items) { item -> if (!picked && !shut) { picked = true; choose(item.onClick) } }
 }
 
 /**
@@ -150,8 +148,10 @@ fun MorphButtonSurface(
         onGone()
     }
     val glyph: @Composable () -> Unit = icon ?: MorphAnchors.glyphAt(anchor) ?: {}
+    val maxHeight = menuMaxHeight(maxHeight)
     // Android 13+: the liquid version (the glass shaders it needs); before that the plain expansion
-    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+    // (glass drawn solid, Clean or Reduce transparency: the plain expansion, whose glass is then solid)
+    if (!solidGlass && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
         LiquidMorphSurface(anchor, open, onDismiss, gone, menuWidth, maxHeight, glyph, ghost, body)
     } else {
         RectMorphSurface(anchor, open, onDismiss, gone, menuWidth, maxHeight, glyph, ghost, body)
@@ -186,7 +186,15 @@ object MorphAnchors {
 
     private val tints = HashMap<Long, Color>()
 
-    internal fun setTint(r: Rect, tint: Color) { if (tint.isSpecified) tints[key(r)] = tint else tints.remove(key(r)) }
+    internal fun setTint(r: Rect, tint: Color, solid: Boolean = false) {
+        if (tint.isSpecified) tints[key(r)] = tint else tints.remove(key(r))
+        if (solid && tint.isSpecified) solids.add(key(r)) else solids.remove(key(r))
+    }
+
+    private val solids = HashSet<Long>()
+
+    /** Whether the button at [r] paints its tint solid (the viewer's blue More tools): its morph must too. */
+    internal fun solidAt(r: Rect): Boolean = key(r) in solids
 
     internal fun tintAt(r: Rect): Color? = tints[key(r)]
 
@@ -246,6 +254,14 @@ private fun RectMorphSurface(
             Unit
         }
         val fade = remember { Animatable(1f) }
+        // the window turned with the menu up (#157): it vanishes and closes (see LiquidMorphSurface)
+        val resized = windowResized()
+        LaunchedEffect(resized) {
+            if (resized) {
+                fade.snapTo(0f)
+                onDismiss()
+            }
+        }
         LaunchedEffect(shut) {
             if (!shut) {
                 coroutineScope {
@@ -261,7 +277,7 @@ private fun RectMorphSurface(
                         tall.animateTo(1f, spring(maxOf(MotionSettings.damping(0.6f), 0.3f), MotionSettings.stiffness(181f), 0.0005f))
                     }
                 }
-            } else if (!ghost && MorphAnchors.glyphAt(anchor) == null) {
+            } else if (resized || (!ghost && MorphAnchors.glyphAt(anchor) == null)) {
                 fade.animateTo(0f, androidx.compose.animation.core.tween(150))
                 gone()
                 presence?.done()
@@ -317,7 +333,7 @@ private fun RectMorphSurface(
         val frost = lerp(2f, 14f, tall.value.coerceIn(0f, 1f)).dp
         // the glass reads what is behind it and takes dark ink over light, white over dark (Night mode's
         // black pages, a white document, the aurora): the glyph and rows always stand out
-        val luminance = rememberGlassLuminance(enabled = true)
+        val luminance = rememberGlassLuminance(enabled = true, once = true)
         val inkColor = adaptiveInk(luminance, clear.ink)
         Layout(
             content = {
@@ -346,7 +362,7 @@ private fun RectMorphSurface(
                                 .onSizeChanged { full = it.height }
                                 .graphicsLayer { alpha = ((tall.value - 0.25f) / 0.5f).coerceIn(0f, 1f) },
                         ) {
-                            Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
+                            Column(Modifier.heightIn(max = maxHeight).fadingVerticalScroll()) {
                                 Spacer(Modifier.height(6.dp))
                                 body(shut) { action -> if (chosenAction == null) { chosenAction = action; onDismiss() } }
                                 Spacer(Modifier.height(6.dp))
@@ -395,23 +411,27 @@ private fun RectMorphSurface(
     }
 }
 
-/** One of the menu's rows, as [GlassMenu]'s: the label, its glyph at the end; it runs once the glass has folded. */
+/**
+ * One of a menu's rows, for a menu that lays out its own rows (a [MorphButtonSurface]'s `body`): the
+ * shared face, at the same height as every other menu's rows. Its action runs once the glass has
+ * folded back into the button.
+ */
 @Composable
 internal fun MorphMenuRow(item: GlassMenuItem, shut: Boolean, close: () -> Unit) {
     var chosen by remember { mutableStateOf(false) }
-    val ink = LocalGlassInk.current
     Row(
-        Modifier.fillMaxWidth().pressable({
-            if (!chosen && !shut) {
-                chosen = true
-                // the surface runs the row's action once its glass has folded back into the button
-                close()
-            }
-        }).padding(horizontal = 16.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth()
+            .pressable({
+                if (!chosen && !shut) {
+                    chosen = true
+                    close()
+                }
+            })
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(item.label, style = ClearType.BodyStrong, color = if (item.destructive) Candy.Tomato else ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (item.icon != null) Icon(item.icon, null, tint = if (item.destructive) Candy.Tomato else ink.copy(alpha = 0.65f), modifier = Modifier.size(19.dp))
+        MenuRowFace(item)
     }
 }
 

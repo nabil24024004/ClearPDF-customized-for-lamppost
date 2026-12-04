@@ -1,5 +1,6 @@
 package com.chethan616.clearpdf.ui.viewer
 
+import com.chethan616.clearpdf.ui.glass.cleanFloatingSurface
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,13 +65,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chethan616.clearpdf.R
 import com.chethan616.clearpdf.ui.LucideIcons
+import com.chethan616.clearpdf.ui.screenColumn
 import com.chethan616.clearpdf.ui.glass.GlassCircle
 import com.chethan616.clearpdf.ui.glass.BarGlyphButton
 import com.chethan616.clearpdf.ui.glass.GlassIcon
 import com.chethan616.clearpdf.ui.glass.GlassMenu
 import com.chethan616.clearpdf.ui.glass.GlassMenuItem
+import com.chethan616.clearpdf.ui.glass.MenuTrail
 import com.chethan616.clearpdf.ui.glass.GlassMotion
 import com.chethan616.clearpdf.ui.glass.GlassPill
+import com.chethan616.clearpdf.ui.glass.MinTouch
+import com.chethan616.clearpdf.ui.glass.RoundedRectangle
 import com.chethan616.clearpdf.ui.glass.LocalGlassInk
 import com.chethan616.clearpdf.ui.glass.glass
 import com.chethan616.clearpdf.ui.glass.glassBar
@@ -121,10 +126,21 @@ fun ViewerTopBar(
     onShare: () -> Unit,
     onMore: (Rect) -> Unit,
     contentAlpha: Float = 1f,
+    /**
+     * The title pill, Undo and Share while More is its menu: they step aside (0) so the menu doesn't
+     * cut them off. More itself never follows this: it is the menu's glass, and when the menu folds
+     * back the real button must be there at once (fading in from nothing, it blinked).
+     */
+    besideMenu: Float = 1f,
     undoLabel: String? = null,
     redoLabel: String? = null,
     /** More has become its menu ([com.chethan616.clearpdf.ui.glass.MorphButtonSurface]): the circle is that glass now. */
     moreHidden: Boolean = false,
+    /**
+     * Preferences ▸ Reading (#29): Share's place holds Open (another file, [onOpen]) instead, and
+     * holding it shares. Null: Share, as the bar comes.
+     */
+    onOpen: (() -> Unit)? = null,
 ) {
     Row(
         Modifier.fillMaxWidth().height(TopBarHeight).padding(horizontal = 12.dp),
@@ -138,9 +154,9 @@ fun ViewerTopBar(
         }
         var titleAnchor by remember { mutableStateOf(Rect.Zero) }
         GlassPill(
-            onClick = { if (contentAlpha > 0.5f) onTitle(titleAnchor) },
+            onClick = { if (minOf(contentAlpha, besideMenu) > 0.5f) onTitle(titleAnchor) },
             modifier = Modifier.weight(1f).onGloballyPositioned { titleAnchor = it.boundsInWindow() }
-                .graphicsLayer { alpha = contentAlpha.coerceIn(0f, 1f) },
+                .graphicsLayer { alpha = minOf(contentAlpha, besideMenu).coerceIn(0f, 1f) },
             height = 48.dp,
             horizontalPadding = 16.dp,
         ) {
@@ -151,7 +167,7 @@ fun ViewerTopBar(
                 if (subtitle != null && toolTitle == null) Text(subtitle, style = ClearType.Caption, color = ink.copy(alpha = 0.72f), maxLines = 1)
             }
             if (onSearch != null && !toolActive) {
-                BarGlyphButton(onSearch, stringResource(R.string.viewer_find_in_document), size = 36.dp, enabled = contentAlpha > 0.5f) {
+                BarGlyphButton(onSearch, stringResource(R.string.viewer_find_in_document), size = MinTouch, enabled = minOf(contentAlpha, besideMenu) > 0.5f) {
                     Icon(LucideIcons.Search, null, tint = ink, modifier = Modifier.size(19.dp))
                 }
             }
@@ -168,11 +184,17 @@ fun ViewerTopBar(
         } else {
             if (canUndo) UndoMenuButton(
                 canUndo, canRedo, onUndo, onRedo, undoLabel, redoLabel,
-                modifier = Modifier.graphicsLayer { alpha = contentAlpha.coerceIn(0f, 1f) },
-                enabled = contentAlpha > 0.5f,
+                modifier = Modifier.graphicsLayer { alpha = minOf(contentAlpha, besideMenu).coerceIn(0f, 1f) },
+                enabled = minOf(contentAlpha, besideMenu) > 0.5f,
             )
-            GlassCircle(onClick = { if (contentAlpha > 0.5f) onShare() }, modifier = Modifier.graphicsLayer { alpha = contentAlpha.coerceIn(0f, 1f) }, label = stringResource(R.string.common_share)) {
-                GlassIcon(LucideIcons.Share2, null, Modifier.size(19.dp))
+            val ready = { minOf(contentAlpha, besideMenu) > 0.5f }
+            GlassCircle(
+                onClick = { if (ready()) (onOpen ?: onShare)() },
+                modifier = Modifier.graphicsLayer { alpha = minOf(contentAlpha, besideMenu).coerceIn(0f, 1f) },
+                onLongClick = if (onOpen != null) ({ if (ready()) onShare() }) else null,
+                label = stringResource(if (onOpen != null) R.string.viewer_open_another else R.string.common_share),
+            ) {
+                GlassIcon(if (onOpen != null) LucideIcons.FolderOpen else LucideIcons.Share2, null, Modifier.size(19.dp))
             }
             var moreAnchor by remember { mutableStateOf(Rect.Zero) }
             GlassCircle(
@@ -290,7 +312,7 @@ fun SearchBar(
                     layout(full, placeable.height) { placeable.place(0, 0) }
                 }
                 .then(ink.modifier)
-                .glassBar().padding(start = 16.dp, end = 4.dp)
+                .glassBar(edge = ink.edge, lift = ink.lift).padding(start = 16.dp, end = 4.dp)
                 .graphicsLayer { alpha = ((progress().coerceIn(0f, 1f) - 0.35f) / 0.45f).coerceIn(0f, 1f) },
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -311,7 +333,7 @@ fun SearchBar(
                     modifier = Modifier.weight(1f).focusRequester(focus).semantics { contentDescription = findLabel },
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) Text(findLabel, style = ClearType.Body, color = ink.color.copy(alpha = 0.48f), maxLines = 1)
+                            if (query.isEmpty()) Text(findLabel, style = ClearType.Body, color = ink.color.copy(alpha = 0.62f), maxLines = 1)
                             inner()
                         }
                     },
@@ -327,7 +349,8 @@ fun SearchBar(
 
 @Composable
 private fun StepButton(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(Modifier.size(38.dp).pressable(onClick, enabled = enabled).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+    // the glyph is all that shows; the box is the 48 dp a finger needs
+    Box(Modifier.size(MinTouch).pressable(onClick, enabled = enabled).semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
         val ink = LocalGlassInk.current.takeIf { it != Color.Unspecified } ?: clear.ink
         Icon(icon, null, tint = ink.copy(alpha = if (enabled) 0.82f else 0.30f), modifier = Modifier.size(19.dp))
     }
@@ -343,21 +366,25 @@ internal fun dockSlots(widthDp: Int): Int = when {
 /**
  * The floating dock, in the manner of the tools' own bars (Edit, Comment, Fill & Sign): the tools
  * the reader keeps there as glyphs on one glass capsule, the one just tapped on a blue disc for a
- * moment, and More tools as a blue glass circle beside it (where those bars keep Done). One capsule
+ * moment, and More as a blue glass circle beside it (where those bars keep Done). One capsule
  * is one piece of glass to draw, where a row of glass circles was one each.
  */
 @Composable
 fun QuickToolbar(
     tools: List<QuickTool>,
     onTool: (QuickTool) -> Unit,
-    moreTools: List<QuickTool> = emptyList(),
-    onCustomize: ((Rect) -> Unit)? = null,
+    /** Name each tool under its glyph (Settings ▸ Toolbar labels). */
+    labels: Boolean = true,
+    /** Everything the dock has no room for, in the fixed order its groups go in. */
+    more: List<QuickTool> = emptyList(),
 ) {
-    val slots = dockSlots(LocalConfiguration.current.screenWidthDp)
+    val width = LocalConfiguration.current.screenWidthDp
+    // Leave room for a readable label and keep the remaining actions in More.
+    val slots = toolbarSlots(width, clear.clean)
     val shown = tools.take(slots)
-    // The four-dot control is an anchored action menu, not another bottom sheet.  Keep the
-    // clipped-off toolbar actions in the same menu so every action remains reachable on phones.
-    val overflow = remember(tools, moreTools, slots) { (tools.drop(slots) + moreTools).distinct() }
+    // The four-dot control is an anchored action menu, not another bottom sheet. It holds what
+    // the dock has no room for, already worked out by the one layout both menus share.
+    val overflow = remember(more) { more.distinct() }
     var menuAt by remember { mutableStateOf<Rect?>(null) }
     var moreRect by remember { mutableStateOf(Rect.Zero) }
     val turn by androidx.compose.animation.core.animateFloatAsState(if (menuAt != null) 45f else 0f, GlassMotion.morph(), label = "more")
@@ -369,19 +396,39 @@ fun QuickToolbar(
             lit = null
         }
     }
-    Row(
-        Modifier.fillMaxWidth().height(BottomBarHeight).padding(horizontal = 12.dp, vertical = 8.dp),
+    if (clear.clean) {
+        Row(
+            Modifier.fillMaxWidth().screenColumn().height(BottomBarHeight).padding(horizontal = 12.dp, vertical = 4.dp)
+                .cleanFloatingSurface(RoundedRectangle(16.dp)).padding(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (tool in shown) {
+                LabeledDockItem(tool.icon, stringResource(tool.label), Modifier.weight(1f), lit == tool, labels) {
+                    lit = tool
+                    onTool(tool)
+                }
+            }
+            if (overflow.isNotEmpty()) {
+                LabeledDockItem(
+                    LucideIcons.LayoutGrid, stringResource(R.string.common_tool_more),
+                    Modifier.weight(1f).onGloballyPositioned { moreRect = it.boundsInWindow() }, menuAt != null, labels,
+                ) { menuAt = moreRect }
+            }
+        }
+    } else Row(
+        // a phone's dock in the middle of a larger screen (#157), its tools not spread across it
+        Modifier.fillMaxWidth().screenColumn().height(BottomBarHeight).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         val ink = rememberGlassInk(clear.ink)
         Row(
-            Modifier.weight(1f).fillMaxHeight().then(ink.modifier).glassBar().padding(horizontal = 6.dp),
+            Modifier.weight(1f).fillMaxHeight().then(ink.modifier).glassBar(edge = ink.edge, lift = ink.lift).padding(horizontal = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CompositionLocalProvider(LocalGlassInk provides ink.color) {
-                for (t in shown) DockItem(t.icon, stringResource(t.label), lit == t) {
+                for (t in shown) DockItem(t.icon, stringResource(t.label), lit == t, labels) {
                     lit = t
                     onTool(t)
                 }
@@ -389,40 +436,80 @@ fun QuickToolbar(
         }
         // Office documents have their own concise toolbar. PDFs use the menu for the remaining
         // tools rather than opening the old grid sheet.
-        if (overflow.isNotEmpty() || onCustomize != null) GlassCircle(
+        if (overflow.isNotEmpty()) GlassCircle(
             onClick = { menuAt = moreRect },
             size = 48.dp,
             tint = Candy.Sky,
-            label = stringResource(R.string.common_tool_more_tools),
+            // solid, not blended over the page: a washed-out blue lost its white glyph on white (#158)
+            solid = true,
+            label = stringResource(R.string.common_tool_more),
             modifier = Modifier.onGloballyPositioned { moreRect = it.boundsInWindow() },
         ) {
             GlassIcon(LucideIcons.LayoutGrid, null, Modifier.size(22.dp).androidxRotate(turn))
         }
     }
     menuAt?.let { anchor ->
-        GlassMenu(anchor, { menuAt = null }, buildList {
-            overflow.forEach { tool -> add(GlassMenuItem(stringResource(tool.title), tool.icon) { onTool(tool) }) }
-            if (onCustomize != null) add(GlassMenuItem(stringResource(R.string.toolbar_customize), LucideIcons.SlidersHorizontal) { onCustomize(anchor) })
+        // the fixed group order, then the order the tools were declared in; never the user's own
+        val rows = overflow.sortedWith(compareBy<QuickTool>({ it.group?.ordinal ?: Int.MAX_VALUE }, { it.ordinal }))
+        GlassMenu(anchor, { menuAt = null }, rows.map { tool ->
+            GlassMenuItem(
+                stringResource(tool.title), tool.icon,
+                section = tool.group?.let { stringResource(it.label) },
+                trail = if (tool.subTools) MenuTrail.Chevron else MenuTrail.None,
+            ) { onTool(tool) }
         })
+    }
+}
+
+@Composable
+private fun LabeledDockItem(icon: ImageVector, label: String, modifier: Modifier, lit: Boolean, showLabel: Boolean, onClick: () -> Unit) {
+    val c = clear
+    Column(
+        modifier.fillMaxHeight().clip(RoundedRectangle(12.dp))
+            .background(if (lit) Candy.Sky.copy(alpha = 0.16f) else Color.Transparent)
+            .pressable(onClick).padding(horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, Modifier.size(if (showLabel) 20.dp else 24.dp), tint = c.ink)
+        if (showLabel) Text(
+            label, style = ClearType.Caption, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
     }
 }
 
 private fun Modifier.androidxRotate(degrees: Float) = this.graphicsLayer { rotationZ = degrees }
 
-/** A tool of the dock: its glyph in the bar's ink; [lit], white on a blue disc. */
+/**
+ * A tool of the dock: its glyph in the bar's ink over its name, so five look-alike glyphs (edit, comment,
+ * eraser, highlighter, scribble) are told apart without trying each (#158); [lit], white on a blue pill.
+ */
 @Composable
-private fun DockItem(icon: ImageVector, label: String, lit: Boolean, onClick: () -> Unit) {
+private fun DockItem(icon: ImageVector, label: String, lit: Boolean, showLabel: Boolean, onClick: () -> Unit) {
     val disc by animateColorAsState(if (lit) Candy.Sky else Color.Transparent, GlassMotion.settle(), label = "dock")
     val ink = com.chethan616.clearpdf.ui.glass.LocalGlassInk.current.takeIf { it != Color.Unspecified } ?: clear.ink
     val glyph by animateColorAsState(if (lit) Color.White else ink, GlassMotion.settle(), label = "dockInk")
-    Box(
+    Column(
         Modifier.width(54.dp).fillMaxHeight().pressable(onClick, pressedScale = 0.86f).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(42.dp).clip(CircleShape).background(disc))
-        Icon(icon, null, tint = glyph, modifier = Modifier.size(23.dp))
+        Box(Modifier.size(width = 44.dp, height = 28.dp).clip(Capsule).background(disc), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = glyph, modifier = Modifier.size(21.dp))
+        }
+        if (showLabel) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                label, style = ClearType.Caption.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+                color = ink, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
+
+/** Whether the bars name each tool under its glyph (Settings ▸ Toolbar labels). */
+val LocalToolbarLabels = androidx.compose.runtime.compositionLocalOf { true }
 
 /** No line along bars any more: glass floats. Kept so the tools' own bars can call it. */
 fun Modifier.barTopLine(): Modifier = this
@@ -437,7 +524,7 @@ fun SubToolbar(content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().height(BottomBarHeight).padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
         val ink = rememberGlassInk(clear.ink)
         Row(
-            Modifier.widthIn(max = maxWidth).fillMaxHeight().then(ink.modifier).glassBar().horizontalScroll(scroll).padding(horizontal = 8.dp),
+            Modifier.widthIn(max = maxWidth).fillMaxHeight().then(ink.modifier).glassBar(edge = ink.edge, lift = ink.lift).horizontalScroll(scroll).padding(horizontal = 8.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
         ) { CompositionLocalProvider(LocalSubToolbarScroll provides scroll, LocalGlassInk provides ink.color) { content() } }
@@ -504,6 +591,7 @@ private fun SubButton(icon: ImageVector, description: String, selected: Boolean,
 @Composable
 private fun SubFace(description: String, selected: Boolean, onClick: () -> Unit, width: Dp, enabled: Boolean = true, shaded: Boolean = false, glyph: @Composable (Color) -> Unit) {
     val c = clear
+    val ink = com.chethan616.clearpdf.ui.glass.LocalGlassInk.current.takeIf { it != Color.Unspecified } ?: c.ink
     val vivid = selected && !shaded
     val disc by animateColorAsState(
         when {
@@ -513,13 +601,23 @@ private fun SubFace(description: String, selected: Boolean, onClick: () -> Unit,
         },
         GlassMotion.settle(), label = "sub",
     )
-    Box(
+    val named = LocalToolbarLabels.current
+    Column(
         Modifier.width(width).fillMaxHeight().slideToWhenChosen(vivid).pressable(onClick, enabled = enabled, pressedScale = 0.86f).semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Box(Modifier.size(42.dp).clip(CircleShape).background(disc))
-        val ink = com.chethan616.clearpdf.ui.glass.LocalGlassInk.current.takeIf { it != Color.Unspecified } ?: c.ink
-        glyph(if (!enabled) ink.copy(alpha = 0.38f) else if (vivid) Color.White else ink)
+        Box(contentAlignment = Alignment.Center) {
+            Box(Modifier.size(42.dp).clip(CircleShape).background(disc))
+            glyph(if (!enabled) ink.copy(alpha = 0.38f) else if (vivid) Color.White else ink)
+        }
+        // the tool's name under its glyph: five look-alike glyphs are told apart without trying each
+        if (named) Text(
+            description,
+            style = ClearType.Caption.copy(fontSize = 10.sp, lineHeight = 12.sp),
+            color = if (!enabled) ink.copy(alpha = 0.38f) else ink,
+            maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

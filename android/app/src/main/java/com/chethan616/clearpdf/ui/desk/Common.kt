@@ -88,11 +88,13 @@ object ToolCatalog {
     val Edit = ToolDef("edit", LucideIcons.FilePenLine, R.string.common_tool_edit_pdf, R.string.home_about_edit, Candy.Bubblegum, setOf("Edit")) { it.toolForFile(FileTool.Edit) }
     val FillSign = ToolDef("sign", LucideIcons.Signature, R.string.common_tool_fill_sign, R.string.home_about_fill_sign, Candy.Grape, emptySet()) { it.toolForFile(FileTool.FillSign) }
     val Comment = ToolDef("comment", LucideIcons.MessageSquareText, R.string.home_tool_add_comment, R.string.home_about_comment, Candy.Tangerine, emptySet()) { it.toolForFile(FileTool.Comment) }
-    val ReadAloud = ToolDef("read", LucideIcons.Volume2, R.string.common_tool_read_aloud, R.string.home_about_read_aloud, Candy.Sky, setOf("Read")) { it.toolForFile(FileTool.ReadAloud) }
+    val ReadAloud = ToolDef("read", LucideIcons.ReadAloud, R.string.common_tool_read_aloud, R.string.home_about_read_aloud, Candy.Sky, setOf("Read")) { it.toolForFile(FileTool.ReadAloud) }
     val Create = ToolDef("create", LucideIcons.FilePlus2, R.string.common_tool_create_pdf, R.string.home_about_create, Candy.Tomato, setOf("Create")) { it.openCreate() }
     val Combine = ToolDef("combine", LucideIcons.Combine, R.string.common_tool_combine, R.string.home_about_combine, Candy.Sky, setOf("Create", "Edit")) { it.pickFiles(FilePickKind.Combine) }
     val Organize = ToolDef("organize", LucideIcons.LayoutGrid, R.string.common_tool_organize, R.string.home_about_organize, Candy.Lime, setOf("Edit")) { it.toolForFile(FileTool.Organize) }
     val Crop = ToolDef("crop", LucideIcons.Crop, R.string.common_tool_crop, R.string.home_about_crop, Candy.Mint, setOf("Edit")) { it.toolForFile(FileTool.Crop) }
+    /** One PDF into several (#170): single pages, every few pages, or at its bookmarks. */
+    val Split = ToolDef("split", LucideIcons.Scissors, R.string.tool_split, R.string.home_about_split, Candy.Tangerine, setOf("Edit")) { it.toolForFile(FileTool.Split) }
     val Compress = ToolDef("compress", LucideIcons.FileArchive, R.string.common_tool_compress, R.string.home_about_compress, Candy.Mint, setOf("Convert")) { it.toolForFile(FileTool.Compress) }
     val Export = ToolDef("export", LucideIcons.FileOutput, R.string.common_tool_export, R.string.home_about_export, Candy.Tangerine, setOf("Convert")) { it.toolForFile(FileTool.Export) }
     // one tool for a PDF's password: set one, or take it off for good
@@ -107,7 +109,7 @@ object ToolCatalog {
 
     // Text to PDF is a way of Create PDF, and finding a form's fields a part of Fill & Sign: neither
     // is a tile of its own
-    val All = listOf(Edit, FillSign, Scan, Combine, Comment, ReadAloud, Organize, Compress, Export, Crop, Protect, Create, EditPhoto)
+    val All = listOf(Edit, FillSign, Scan, Combine, Split, Comment, ReadAloud, Organize, Compress, Export, Crop, Protect, Create, EditPhoto)
 }
 
 /**
@@ -115,7 +117,7 @@ object ToolCatalog {
  * optionally tilted like a sheet dropped on a desk.
  */
 @Composable
-fun PaperThumb(vm: AppViewModel, path: String?, width: Dp, height: Dp, modifier: Modifier = Modifier, tilt: Float = 0f, corner: Dp = 8.dp, name: String? = null) {
+fun PaperThumb(vm: AppViewModel, path: String?, width: Dp, height: Dp, modifier: Modifier = Modifier, tilt: Float = 0f, corner: Dp = 8.dp, name: String? = null, showBadge: Boolean = true) {
     var img by remember(path) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(path) {
         if (path != null) img = withContext(Dispatchers.IO) { vm.thumbnails.of(path)?.asImageBitmap() }
@@ -131,16 +133,17 @@ fun PaperThumb(vm: AppViewModel, path: String?, width: Dp, height: Dp, modifier:
         if (i != null) {
             Image(i, null, modifier = Modifier.size(width, height), contentScale = ContentScale.Crop)
         } else {
-            // a blank page: a few grey "lines" and a red PDF corner, drawn instead of an icon
+            // a blank page: a few grey "lines", drawn instead of an icon while the page renders
             Column(Modifier.fillMaxWidth().padding(horizontal = width * 0.16f), verticalArrangement = Arrangement.spacedBy(height * 0.06f)) {
                 Box(Modifier.fillMaxWidth(0.62f).height(height * 0.05f).clip(CircleShape).background(Color(0xFF17141F).copy(alpha = 0.20f)))
                 repeat(4) { k -> Box(Modifier.fillMaxWidth(if (k == 3) 0.5f else 1f).height(height * 0.03f).clip(CircleShape).background(Color(0xFF17141F).copy(alpha = 0.09f))) }
             }
-            // the corner badge says what the file is (a workbook is not a PDF), in its kind's colour
-            val (badge, badgeColor) = kindBadge(name ?: path?.takeIf { !it.startsWith("content:") })
-            Box(Modifier.align(Alignment.BottomEnd).padding(width * 0.08f).clip(RoundedRectangle(4.dp)).background(badgeColor).padding(horizontal = 4.dp, vertical = 1.dp)) {
-                Text(badge, color = Color.White, fontSize = (width.value * 0.11f).coerceIn(7f, 13f).sp, style = ClearType.Eyebrow.copy(letterSpacing = 0.4.sp))
-            }
+        }
+        // the corner badge says what the file is (a workbook is not a PDF), in its kind's colour, on the
+        // rendered page too: it used to go when the page drew, leaving no way to tell a PDF from a DOCX (#200)
+        val (badge, badgeColor) = kindBadge(name ?: path?.takeIf { !it.startsWith("content:") })
+        if (showBadge) Box(Modifier.align(Alignment.BottomEnd).padding(width * 0.08f).clip(RoundedRectangle(4.dp)).background(badgeColor).padding(horizontal = 4.dp, vertical = 1.dp)) {
+            Text(badge, color = Color.White, fontSize = (width.value * 0.11f).coerceIn(7f, 13f).sp, style = ClearType.Eyebrow.copy(letterSpacing = 0.4.sp))
         }
     }
 }
@@ -170,7 +173,7 @@ val DockClearance = 40.dp
  * caps [eyebrow], the [title] large and white on the sky, and [trailing] controls.
  */
 @Composable
-fun ScreenHeader(eyebrow: String?, title: String, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, titleStyle: TextStyle = ClearType.Display, trailing: @Composable () -> Unit = {}) {
+fun ScreenHeader(eyebrow: String?, title: String, modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, titleStyle: TextStyle = ClearType.Display, onWallpaper: Boolean = true, trailing: @Composable () -> Unit = {}) {
     val c = clear
     Column(modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp)) {
         if (onBack != null) {
@@ -183,10 +186,10 @@ fun ScreenHeader(eyebrow: String?, title: String, modifier: Modifier = Modifier,
         Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
                 if (eyebrow != null) {
-                    Text(eyebrow.uppercase(), style = ClearType.Eyebrow, color = c.hero.copy(alpha = 0.85f))
+                    Text(eyebrow.uppercase(), style = ClearType.Eyebrow, color = if (onWallpaper) c.hero.copy(alpha = 0.85f) else c.ink)
                     Spacer(Modifier.height(6.dp))
                 }
-                Text(title, style = titleStyle.copy(color = c.hero).glowing(c))
+                Text(title, style = if (onWallpaper) titleStyle.copy(color = c.hero).glowing(c) else titleStyle.copy(color = c.ink))
             }
             if (onBack == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
         }
@@ -233,11 +236,11 @@ fun FileListItem(vm: AppViewModel, r: FileRow, recent: Boolean, modifier: Modifi
         PaperThumb(vm, r.thumbPath, 40.dp, 52.dp, corner = 6.dp, name = r.name)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(displayName(r.name), style = ClearType.BodyStrong, color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(displayName(r.name), style = ClearType.BodyStrong.copy(fontSize = 16.sp, lineHeight = 21.sp), color = c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             Text(
                 listOfNotNull(whenLabel(r.date), r.size.takeIf { it > 0 }?.let { formatSize(it) }).joinToString("  ·  "),
-                style = ClearType.Caption, color = c.inkSoft, maxLines = 1,
+                style = ClearType.Caption, color = if (vm.cleanAppearance && ticked) c.ink else c.inkSoft, maxLines = 1,
             )
         }
         if (selecting) {

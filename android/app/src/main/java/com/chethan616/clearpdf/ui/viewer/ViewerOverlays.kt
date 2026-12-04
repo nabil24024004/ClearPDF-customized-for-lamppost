@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -257,7 +258,7 @@ fun BoxScope.SelectionMenu(vm: AppViewModel, doc: OpenDocument, sel: Selection) 
         if (doc.info.allowsCopying) MenuRow(LucideIcons.Copy, stringResource(R.string.viewer_copy_text)) { vm.copySelection(doc) }
         if (doc.info.allowsCopying) MenuRow(LucideIcons.Languages, stringResource(R.string.viewer_translate)) { vm.translateSelection(doc) }
         // while reading aloud, the reading moves to the selection (the reference's "from here")
-        MenuRow(LucideIcons.Volume2, stringResource(if (vm.readAloud != null) R.string.viewer_read_from_here else R.string.common_tool_read_aloud)) {
+        MenuRow(LucideIcons.ReadAloud, stringResource(if (vm.readAloud != null) R.string.viewer_read_from_here else R.string.common_tool_read_aloud)) {
             vm.startReadAloud(doc, fromSelection = true)
             doc.selection.clear()
         }
@@ -274,7 +275,7 @@ internal fun menuInk(): androidx.compose.ui.graphics.Color =
 internal fun MenuIcon(icon: ImageVector, label: String, enabled: Boolean, onClick: () -> Unit) {
     val ink = menuInk()
     Box(
-        Modifier.size(44.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = label },
+        Modifier.size(com.chethan616.clearpdf.ui.glass.MinTouch).clickable(enabled = enabled, role = Role.Button, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, null, tint = if (enabled) ink else ink.copy(alpha = 0.35f), modifier = Modifier.size(24.dp))
@@ -368,6 +369,18 @@ fun BoxScope.TextEntry(vm: AppViewModel, prompt: TextPrompt, onDone: (TextPrompt
     val doc = prompt.doc
     val at = doc.viewer.pageToScreen(prompt.at.page, prompt.at.x, prompt.at.y)
     val density = LocalDensity.current
+    // the field's own height as it grows with the typing, so its bottom can be kept in view
+    var box by remember(prompt) { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val ime = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
+    val bar = doc.controller.toolBarPx
+    // the field stays where the page was tapped; the page moves instead, so the keyboard and the
+    // docked bar never cover what is being typed (#197). The text still lands on the tapped spot.
+    LaunchedEffect(ime, bar, box) {
+        if (ime <= 0) doc.viewer.endTyping()
+        if (ime <= 0 && bar <= 0f) return@LaunchedEffect
+        doc.viewer.reveal(at.y + box.height, ime.toFloat(), bar)
+    }
+    androidx.compose.runtime.DisposableEffect(prompt) { onDispose { doc.viewer.endTyping() } }
     val color = vm.toolPrefs.color(StyledTool.FreeText)
     val sizeSp = with(density) { (vm.toolPrefs.textSize * doc.viewer.pixelsPerPoint(prompt.at.page)).toSp() }
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
@@ -391,7 +404,10 @@ fun BoxScope.TextEntry(vm: AppViewModel, prompt: TextPrompt, onDone: (TextPrompt
             onDone(prompt, currentText.value)
         }
     })
-    Box(Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }.imePadding()) {
+    Box(
+        Modifier.offset { IntOffset(at.x.roundToInt(), at.y.roundToInt()) }
+            .onSizeChanged { box = it },
+    ) {
         androidx.compose.foundation.text.BasicTextField(
             value = text,
             onValueChange = { text = it },

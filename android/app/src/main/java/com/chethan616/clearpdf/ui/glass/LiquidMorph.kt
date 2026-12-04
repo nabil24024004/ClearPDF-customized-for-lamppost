@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.isSpecified
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.graphicsLayer
@@ -200,6 +201,9 @@ internal fun LiquidMorphSurface(
         androidx.compose.runtime.DisposableEffect(Unit) { onDispose { gone() } }
         // the button's own tint (a blue Done, a candy button): the glass keeps it at both ends
         val tint = MorphAnchors.tintAt(anchor) ?: Color.Unspecified
+        // a solid button (the viewer's blue More tools) is solid blue at the morph's circle end too: at
+        // 75% over the glass it came back lighter than the real button and blinked as it took over
+        val solidTint = MorphAnchors.solidAt(anchor)
         BackHandler(enabled = !shut, onBack = onDismiss)
         val host = LocalGlassOverlayHost.current ?: return@GlassOverlay
         val bars = WindowInsets.systemBars
@@ -225,6 +229,15 @@ internal fun LiquidMorphSurface(
             Unit
         }
         val fade = remember { Animatable(1f) }
+        // the window turned with the menu up (#157): it was laid out from its button's old place, so it
+        // vanishes and closes, never left beside where the button was (or off the screen) or folding there
+        val resized = windowResized()
+        LaunchedEffect(resized) {
+            if (resized) {
+                fade.snapTo(0f)
+                onDismiss()
+            }
+        }
         LaunchedEffect(shut) {
             if (!shut) {
                 // the states and pace the owner liked, now on a spring that bounces at Settings ▸ Motion's
@@ -232,7 +245,7 @@ internal fun LiquidMorphSurface(
                 p.animateTo(1f, GlassMotion.morphOpen())
             } else {
                 // its button gone with its screen: dissolve too, never fold into a place that is no longer there
-                if (!ghost && MorphAnchors.glyphAt(anchor) == null) fade.animateTo(0f, androidx.compose.animation.core.tween(150))
+                if (resized || (!ghost && MorphAnchors.glyphAt(anchor) == null)) fade.animateTo(0f, androidx.compose.animation.core.tween(150))
                 // an option picked: a quicker fold that ends the moment it looks landed (the action waits on
                 // it); dismissed: the unhurried fold
                 else if (chosenAction != null) p.animateTo(0f, GlassMotion.morphChosen())
@@ -343,7 +356,7 @@ internal fun LiquidMorphSurface(
             return Geo(menu, radius, k, circleR, motion)
         }
 
-        val luminance = rememberGlassLuminance(enabled = true)
+        val luminance = rememberGlassLuminance(enabled = true, once = true)
         // Adaptive luminance on: at the button's end the glass is the button's own adaptive glass (its
         // reading of what is around it, its frost, colour and milk or smoke), so neither the opening nor
         // the landing ever shows a moment of plain glass where the adaptive button was
@@ -372,7 +385,9 @@ internal fun LiquidMorphSurface(
             Modifier
                 .offset { IntOffset(stage.left.roundToInt(), stage.top.roundToInt()) }
                 .size(with(density) { stage.width.toDp() }, with(density) { stage.height.toDp() })
-                .graphicsLayer { alpha = fade.value * liquidIn() }
+                // (a solid button's liquid stays whole under the circle taking over: crossfaded, both half
+                // see-through, the page lightened the blue for a moment before the real button landed)
+                .graphicsLayer { alpha = fade.value * (if (solidTint) 1f else liquidIn()) }
                 .drawBackdrop(
                     backdrop = LocalBackdrop.current,
                     shape = { RectangleShape },
@@ -381,7 +396,7 @@ internal fun LiquidMorphSurface(
                         // adaptive blur: the button's clear glass frosts to a menu's as it opens, so rows read
                         // over a busy page (as MenuCard's), more over a bright page than a dark one, and a
                         // touch more while the glass is on the move
-                        morphEffects(if (adaptiveOn) style.adaptiveBase else style, luminance?.value ?: if (dark) 0.14f else 0.86f, dark, washIn(), g.motion, px(1.dp), if (adaptiveOn) aroundLum() else null)
+                        morphEffects(if (adaptiveOn) style.adaptiveBase else style, luminance?.value ?: if (dark) 0.14f else 0.86f, dark, washIn(), g.motion, px(1.dp), if (adaptiveOn) aroundLum() else null, luminance?.busy ?: 0f)
                         runtimeShaderEffect("LiquidMorphRefraction", LiquidRefractionShader, "content") {
                             setFloatUniform("offset", -padding, -padding)
                             // the button's own lens (12 / 24 dp at the user's style), a little livelier while it moves
@@ -396,16 +411,28 @@ internal fun LiquidMorphSurface(
                     shadow = null,
                     onDrawBackdrop = { drawIt ->
                         val rec = luminance?.recorder
-                        if (rec != null && frame[0]++ % 6 == 0) rec(drawIt) else drawIt()
+                        // every 6th frame while the glass moves (cheap), every frame once it rests: a page
+                        // turning dark or light under an open menu (night mode) is read the frame it changes
+                        val moving = p.isRunning
+                        if (rec != null && (!moving || frame[0]++ % 6 == 0)) rec(drawIt) else drawIt()
+                        // a menu's rows read alike over a backdrop that is dark in a band (blurred with it)
+                        luminance?.let { evenOutBands(it, p.value.coerceIn(0f, 1f)) }
                     },
                     onDrawSurface = {
                         val g = geo()
                         val w = washIn()
                         val lum = luminance?.value ?: if (dark) 0.14f else 0.86f
                         // the milk or smoke a menu wears, thicker than a button's, so its rows read
-                        val menuWash = adaptiveWash(lum).let { it.copy(alpha = (it.alpha * 1.7f).coerceAtMost(0.55f)) }.glassTint(style)
+                        // at the user's tint, and thicker over a page of print (that part not the preset's
+                        // to thin: it is what keeps the rows from ghost text behind them)
+                        val busyAlpha = (adaptiveWash(lum, luminance?.busy ?: 0f).alpha - adaptiveWash(lum).alpha).coerceAtLeast(0f)
+                        val menuWash = adaptiveWash(lum).glassTint(style).let { it.copy(alpha = (it.alpha + busyAlpha).coerceAtMost(0.75f)) }
                         val plain = menuWash.let { it.copy(alpha = it.alpha * w) }
                         val wash = when {
+                            // a solid button: fully its own colour for the whole last half of the fold, so the
+                            // circle that lands is already the button (a blue blended with the menu's milk came
+                            // back pale and jumped to solid at the hand-off)
+                            tint.isSpecified && solidTint -> androidx.compose.ui.graphics.lerp(tint, plain, ((w - 0.5f) * 2f).coerceIn(0f, 1f))
                             tint.isSpecified -> androidx.compose.ui.graphics.lerp(tint.copy(alpha = 0.75f), plain, w)
                             // the adaptive button's own wash at its end, the menu's as it opens
                             adaptiveOn -> androidx.compose.ui.graphics.lerp(adaptiveWash(aroundLum()).let { it.copy(alpha = it.alpha * 0.7f) }, menuWash, w)
@@ -415,6 +442,15 @@ internal fun LiquidMorphSurface(
                         surface.setFloatUniform("rimAlpha", rimAlpha)
                         surface.shapeUniforms(g)
                         drawRect(ShaderBrush(surface))
+                        // a dark hairline round the opened menu over a white page, where its rim light is lost
+                        val edge = adaptiveEdge(lum)
+                        if (edge != Color.Unspecified && w > 0f) drawRoundRect(
+                            edge.copy(alpha = edge.alpha * w),
+                            topLeft = androidx.compose.ui.geometry.Offset(g.menu.left - stage.left, g.menu.top - stage.top),
+                            size = g.menu.size,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(g.radius),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(px(1.dp)),
+                        )
                     },
                 ),
         )
@@ -444,6 +480,7 @@ internal fun LiquidMorphSurface(
                         if (tint.isSpecified) {
                             drawRect(tint, blendMode = androidx.compose.ui.graphics.BlendMode.Hue)
                             drawRect(tint.copy(alpha = 0.75f))
+                            if (solidTint) drawRect(tint)
                         } else if (adaptiveOn) {
                             drawRect(adaptiveWash(aroundLum()).let { it.copy(alpha = it.alpha * 0.7f) })
                         }
@@ -457,7 +494,8 @@ internal fun LiquidMorphSurface(
                 Modifier
                     .offset { IntOffset(local.left.roundToInt(), local.top.roundToInt()) }
                     .size(with(density) { local.width.toDp() }, with(density) { local.height.toDp() })
-                    .graphicsLayer { alpha = (1f - p.value / 0.22f).coerceIn(0f, 1f) },
+                    // (a solid button's white glyph is whole sooner, as its circle is: no pale glyph at the hand-off)
+                    .graphicsLayer { alpha = (1f - p.value / (if (solidTint) 0.4f else 0.22f)).coerceIn(0f, 1f) },
                 contentAlignment = Alignment.Center,
             ) { icon() }
             // the rows at the menu's resting place (a fixed node), clipped each frame to the glass's
@@ -484,7 +522,7 @@ internal fun LiquidMorphSurface(
                         .onSizeChanged { full = it.height }
                         .graphicsLayer { alpha = ((p.value - 0.55f) / 0.35f).coerceIn(0f, 1f) },
                 ) {
-                    Column(Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState())) {
+                    Column(Modifier.heightIn(max = maxHeight).fadingVerticalScroll()) {
                         Spacer(Modifier.height(6.dp))
                         body(shut) { action -> if (chosenAction == null) { chosenAction = action; onDismiss() } }
                         Spacer(Modifier.height(6.dp))
@@ -520,10 +558,15 @@ private fun signedLum(luminance: Float): Float = (luminance * 2f - 1f).let { kot
  * deeper over a dark one, as [MenuCard] with Adaptive luminance). [motion] adds a little frost while
  * the glass moves, so it reads as liquid rushing rather than a sharp shape sliding. [dp] is one dp.
  */
-private fun com.kyant.backdrop.BackdropEffectScope.morphEffects(style: GlassStyle, luminance: Float, dark: Boolean, open: Float, motion: Float, dp: Float, buttonLuminance: Float? = null) {
+private fun com.kyant.backdrop.BackdropEffectScope.morphEffects(style: GlassStyle, luminance: Float, dark: Boolean, open: Float, motion: Float, dp: Float, buttonLuminance: Float? = null, busy: Float = 0f) {
     val l = signedLum(luminance.coerceIn(0f, 1f))
     val o = open.coerceIn(0f, 1f)
-    val menuBrightness = if (l > 0f) lerp(0.08f, 0.3f, l) else lerp(if (dark) -0.12f else 0.04f, -0.24f, -l)
+    val k = busy.coerceIn(0f, 1f)
+    // The open menu is the user's own glass (Settings ▸ Liquid glass: Crystal stays clear and bent,
+    // Frosted frosted), lifted only a little over light. Frost, milk and flattening come in with what
+    // is behind it: over a page of print ([busy]) they rise until the rows read, over the calm
+    // aurora they stay away, so the menu is liquid glass rather than a frosted card (#158).
+    val menuBrightness = if (l > 0f) lerp(0.04f, lerp(0.12f, 0.42f, k), l) else lerp(if (dark) -0.12f else 0.04f, -0.24f, -l)
     // the button's end: plain glass, or (Adaptive luminance) the adaptive button's own colour and frost,
     // as adaptiveGlassEffects sets them from the reading around the button
     val b = buttonLuminance?.let { signedLum(it.coerceIn(0f, 1f)) }
@@ -531,10 +574,12 @@ private fun com.kyant.backdrop.BackdropEffectScope.morphEffects(style: GlassStyl
     val buttonContrast = if (b != null && b > 0f) lerp(1f, 0.25f, b) else 1f
     colorControls(
         brightness = lerp(buttonBrightness, menuBrightness, o),
-        contrast = lerp(buttonContrast, if (l > 0f) lerp(1f, 0.5f, l) else 1f, o),
-        saturation = lerp(style.saturation, 1.25f, o),
+        contrast = lerp(buttonContrast, if (l > 0f) lerp(1f, lerp(0.85f, 0.35f, k), l) else 1f, o),
+        saturation = style.saturation,
     )
     val buttonBlur = 2f * dp * style.blur * (if (b == null) 1f else if (b > 0f) lerp(1f, 1.5f, b) else lerp(1f, 0.6f, -b))
-    val menuBlur = 22f * dp * (if (l > 0f) lerp(1f, 1.35f, l) else lerp(1f, 0.75f, -l))
-    blur(lerp(buttonBlur, menuBlur, o) + 5f * dp * motion.coerceIn(0f, 1f))
+    val menuBlur = 16f * dp * style.blur * (if (l > 0f) lerp(1f, 1.35f, l) else lerp(1f, 0.75f, -l)) + 18f * dp * k
+    // A steady frost: it used to rise with the jelly's swing, and over a page of print the words
+    // behind pulsed sharp and blurred as the menu settled (#158). The shape still swings.
+    blur(lerp(buttonBlur, menuBlur, o))
 }

@@ -62,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.lens
 import androidx.compose.ui.geometry.Rect
@@ -103,7 +104,6 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     // More opened from its circle: the circle itself becomes the menu (MorphButtonSurface), hidden in the bar meanwhile
     var moreFromButton by remember { mutableStateOf(false) }
     var moreMorphUp by remember { mutableStateOf(false) }
-    var moreToolsMenuAnchor by remember { mutableStateOf(Rect.Zero) }
 
     // The system bars go with the viewer's bars.
     val statusBar = vm.statusBarInDocuments
@@ -143,16 +143,21 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     var quickExtraPx by remember { mutableIntStateOf(0) }
     val bottomPx = with(density) { if (ctl.tool == ViewerTool.None) QuickBarHeight.toPx() + quickExtraPx else BottomBarHeight.toPx() }
     // keyed on the document too: one opened over another (Create, Combine) has a fresh page view
-    LaunchedEffect(doc, statusPx, navPx, ctl.tool, vm.readingMode, bottomPx) {
+    LaunchedEffect(doc, statusPx, navPx, ctl.tool, vm.readingMode, bottomPx, vm.barsOverPage) {
         // Keep the page viewport fixed while Find replaces the top bar. Releasing the bottom-bar
         // space here shifts every page at the same time as the search pill animates.
         val bottomShown = !vm.readingMode
-        // the first page starts at the top of the screen, under the camera; the glass row floats over
-        // it as over the rest (no empty band above it)
-        doc.viewer.setPadding(
-            top = 0f,
-            bottom = if (bottomShown) bottomPx + navPx else navPx,
-        )
+        if (vm.barsOverPage) {
+            // over the page: it runs from the top of the screen, under the camera, and on under the
+            // dock; the glass bars float over it (only the gesture bar is kept clear)
+            doc.viewer.setPadding(top = 0f, bottom = navPx)
+        } else {
+            // beside the page: the page area runs between the top row and the dock, so neither covers it
+            doc.viewer.setPadding(
+                top = if (vm.readingMode) statusPx else statusPx + topPx,
+                bottom = if (bottomShown) bottomPx + navPx else navPx,
+            )
+        }
     }
 
     // Reopen where the reader left off.
@@ -214,6 +219,8 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
     val zoomButtons = remember(doc) { ZoomButtonsState(scope) }
     LaunchedEffect(ctl.barsVisible) { if (!ctl.barsVisible) zoomButtons.hide() }
     val canvasLook = CanvasLook(background = c.desk, pageShadow = c.pageEdge, invert = ctl.nightMode)
+    // the page turns over: an open menu reads it now and glides to it
+    LaunchedEffect(ctl.nightMode) { com.chethan616.clearpdf.ui.glass.BackdropTurns.bump(ctl.nightMode) }
 
     BackHandler(enabled = ctl.searching || ctl.tool != ViewerTool.None || selection.selection != null) {
         when {
@@ -370,7 +377,8 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             ) {
                 Text(doc.title.removeSuffix(".pdf"), color = Color(0xFF202020), fontSize = 13.sp, maxLines = 1)
                 Spacer(Modifier.width(4.dp))
-                Text("PDF", color = Color(0xFF202020), fontSize = 11.sp)
+                // the file's own type: a Word document or a deck said "PDF" here too
+                Text(if (doc.isOffice) com.chethan616.clearpdf.ui.desk.kindBadge(doc.name).first else "PDF", color = Color(0xFF202020), fontSize = 11.sp)
             }
         }
 
@@ -390,6 +398,11 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                     )
                 }
                 val searchShown by remember { androidx.compose.runtime.derivedStateOf { ctl.searching || sp.value > 0.002f } }
+                // While More is its menu, the title pill, Undo and Share step out of its way: the card
+                // unfolds over them and left them cut off beside its edge (#158).
+                val besideMenu by androidx.compose.animation.core.animateFloatAsState(
+                    if (moreMorphUp) 0f else 1f, androidx.compose.animation.core.tween(140), label = "besideMenu",
+                )
                 Box(barSides) {
                     Box {
                         val fa = vm.fieldActions
@@ -416,6 +429,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                                 ctl.sheet = ViewerSheet.None
                             }),
                             onShare = { vm.share(doc) },
+                            onOpen = if (vm.openButtonInViewer) ({ vm.openAnother(doc) }) else null,
                             onMore = { anchor ->
                                 moreMenuAnchor = anchor
                                 if (ctl.sheet == ViewerSheet.More) {
@@ -428,6 +442,7 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                             },
                             moreHidden = moreMorphUp,
                             contentAlpha = 1f - sp.value,
+                            besideMenu = besideMenu,
                             undoLabel = if (doc.localUndo != null) stringResource(R.string.viewer_undo_drawing) else doc.info.undo,
                             redoLabel = if (doc.localUndo != null) stringResource(R.string.viewer_undo_drawing) else doc.info.redo,
                         )
@@ -460,24 +475,30 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
             }
         }
         // the Read Aloud player takes the bottom bar's place
-        // while typing on the page, the bar (with its formatting) rides above the keyboard
-        if (vm.readAloud == null && vm.fieldActions == null) Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(if (vm.editing != null || vm.wordEditing == doc) Modifier.imePadding() else Modifier)) {
+        // while typing on the page, in a Word document, or in a text placed on a page, the bar rides
+        // above the keyboard, so it can be reached and never covers what is being typed (#197)
+        val typing = vm.editing != null || vm.wordEditing == doc || vm.addTextPrompt != null || vm.textPrompt != null || vm.fillTextPrompt != null
+        if (vm.readAloud == null && vm.fieldActions == null) Column(Modifier.fillMaxWidth().align(Alignment.BottomCenter).then(if (typing) Modifier.imePadding() else Modifier)) {
             vm.success?.let { SuccessBannerView(it, onClose = { vm.success = null }) }
             GlassBars(ctl.barsVisible && !ctl.searching && !vm.readingMode, fromTop = false) {
-                Column(barSides) {
+                // measured as drawn (a formatting panel makes it taller): the boxes typed in keep clear of it
+                Column(barSides.then(Modifier.onSizeChanged { ctl.toolBarPx = it.height.toFloat() })) {
                     if (vm.wordEditing == doc) {
                         WordEditDock(vm, doc)
                     } else if (ctl.tool == ViewerTool.None) {
+                        // one layout for the dock, the header's rows and More: no tool in two places
+                        val layout = toolLayout(
+                            docKind(doc), vm.quickToolbar.bar,
+                            toolbarSlots(
+                                androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp,
+                                com.chethan616.clearpdf.ui.theme.clear.clean,
+                            ),
+                        )
                         QuickToolbar(
-                            tools = QuickTool.barFor(doc, vm.quickToolbar.bar),
+                            tools = layout.dock,
                             onTool = { vm.runQuickTool(doc, it) },
-                            moreTools = if (doc.isOffice) emptyList() else vm.quickToolbar.grid,
-                            // Rearranging is deliberately kept as its dedicated editor; every
-                            // normal command now comes straight from the anchored GlassMenu.
-                            onCustomize = if (doc.isOffice) null else ({ anchor ->
-                                moreToolsMenuAnchor = anchor
-                                ctl.sheet = ViewerSheet.MoreTools
-                            }),
+                            labels = vm.toolbarLabels,
+                            more = layout.more,
                         )
                     } else {
                         ToolSubToolbar(vm, doc)
@@ -510,7 +531,6 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
                 ViewerSheet.Bookmarks -> BookmarksSheet(vm, doc)
                 ViewerSheet.Attachments -> AttachmentsSheet(vm, doc)
                 ViewerSheet.Comments -> Unit
-                ViewerSheet.MoreTools -> MoreToolsSheet(vm, doc, moreToolsMenuAnchor)
                 ViewerSheet.SaveAs -> SaveAsSheet(vm, doc)
                 ViewerSheet.SlideNotes -> SlideNotesSheet(vm, doc)
                 ViewerSheet.Info -> DocumentInfoSheet(vm, doc)
@@ -541,7 +561,10 @@ fun ViewerScreen(vm: AppViewModel, doc: OpenDocument) {
         vm.replyPrompt?.takeIf { it.doc === doc }?.let { ReplySheet(vm, it) }
         vm.readAloud?.let { ReadAloudBar(doc, it) }
         if (ctl.goToPage) GoToPageDialog(doc, onDismiss = { ctl.goToPage = false })
-        if (ctl.pagesOpen) PagesScreen(vm, doc, onClose = { ctl.pagesOpen = false })
+        // the pages bar is one of the bottom bars: it names its actions only while they are named
+        if (ctl.pagesOpen) CompositionLocalProvider(LocalToolbarLabels provides vm.toolbarLabels) {
+            PagesScreen(vm, doc, onClose = { ctl.pagesOpen = false })
+        }
         }
     }
 }
@@ -565,6 +588,7 @@ private fun toolHint(tool: ViewerTool, markup: TextMarkup, doc: OpenDocument): S
     ViewerTool.Draw -> text(R.string.viewer_hint_draw)
     ViewerTool.Comment -> text(R.string.viewer_hint_comment)
     ViewerTool.Text -> text(R.string.viewer_hint_text)
+    ViewerTool.Measure -> text(R.string.measure_hint)
     ViewerTool.FillSign -> if (doc.info.fields > 0u) null else text(R.string.viewer_hint_fill_sign)
     else -> null
 }

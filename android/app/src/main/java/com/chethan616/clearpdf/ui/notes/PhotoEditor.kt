@@ -108,6 +108,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -120,6 +124,7 @@ import androidx.compose.ui.unit.sp
 import com.chethan616.clearpdf.R
 import com.chethan616.clearpdf.core.PhotoEditor
 import com.chethan616.clearpdf.engine.toBitmap
+import com.chethan616.clearpdf.ui.largeScreenColumn
 import com.chethan616.clearpdf.ui.AppViewModel
 import com.chethan616.clearpdf.ui.LucideIcons
 import com.chethan616.clearpdf.ui.glass.ChromeCapsule
@@ -131,6 +136,7 @@ import com.chethan616.clearpdf.ui.glass.GlassPill
 import com.chethan616.clearpdf.ui.glass.LocalBackdrop
 import com.chethan616.clearpdf.ui.glass.LocalGlassInk
 import com.chethan616.clearpdf.ui.glass.glassBar
+import com.chethan616.clearpdf.ui.glass.typingLayer
 import com.chethan616.clearpdf.ui.glass.pressable
 import com.chethan616.clearpdf.ui.glass.rememberBeat
 import com.chethan616.clearpdf.ui.glass.rememberFeel
@@ -220,12 +226,13 @@ private fun fit(area: IntSize, w: Float, h: Float, margin: Float = 0f): RectF? {
     return RectF(left, top, left + w * k, top + h * k)
 }
 
-private fun fontFamily(i: Int) = when (i) {
-    1 -> FontFamily.Serif
-    2 -> FontFamily.Monospace
-    3 -> FontFamily.Cursive
-    else -> FontFamily.SansSerif
-}
+private fun fontFamily(i: Int): FontFamily = LabelFonts.family(i)
+
+/** What the system's file picker offers for a font of the user's own. */
+private val FontMimeTypes = arrayOf(
+    "font/ttf", "font/otf", "font/sfnt", "font/collection", "application/x-font-ttf", "application/x-font-otf",
+    "application/font-sfnt", "application/vnd.ms-opentype", "application/x-font-truetype", "application/octet-stream",
+)
 
 private fun decodeMutable(file: File): Bitmap {
     val opts = BitmapFactory.Options().apply { inMutable = true }
@@ -311,6 +318,28 @@ private fun PhotoEditScreen(
     var lastInk by remember { mutableIntStateOf(Color.White.toArgb()) }
     var lastStyle by remember { mutableIntStateOf(0) }
     var lastFont by remember { mutableIntStateOf(0) }
+    // the font list, open for a label from the font button at a place on screen (#174)
+    var fontMenu by remember { mutableStateOf<Pair<Label, androidx.compose.ui.geometry.Rect>?>(null) }
+    var fontButton by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    val fontChoose = stringResource(R.string.photo_font_choose)
+    val fontContext = androidx.compose.ui.platform.LocalContext.current
+    remember { LabelFonts.init(fontContext) }
+    // a font of the user's own: copied into the app, then on the label that asked for it
+    var fontFor by remember { mutableStateOf<Label?>(null) }
+    val fontNotUsable = stringResource(R.string.photo_font_unusable)
+    val pickFont = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val target = fontFor
+        fontFor = null
+        if (uri != null) scope.launch {
+            val i = LabelFonts.add(fontContext, uri)
+            if (i == null) vm.tell(fontNotUsable)
+            else if (target != null) {
+                target.font = i
+                lastFont = i
+                marksVersion++
+            }
+        }
+    }
     var cropping by remember { mutableStateOf(false) }
 
     var preview by remember(name) { mutableStateOf<Bitmap?>(null) }
@@ -490,11 +519,32 @@ private fun PhotoEditScreen(
         }
     })
 
+    // a photo that was worked on and then left with Back loses every mark: it asks first, once the
+    // word being typed (or the label being held) is done with. Done still saves without asking.
+    var discardAsk by remember { mutableStateOf(false) }
     BackHandler(enabled = true) {
         when {
             typing != null -> finishTyping()
             chosen != null -> chosen = null
+            changed -> discardAsk = true
             else -> close()
+        }
+    }
+    if (discardAsk) {
+        com.chethan616.clearpdf.ui.glass.GlassDialog(
+            onDismiss = { discardAsk = false },
+            title = stringResource(R.string.photo_discard_title),
+            confirm = stringResource(R.string.root_discard),
+            onConfirm = { discardAsk = false; close() },
+            dismiss = stringResource(R.string.photo_keep_editing),
+            onDismissButton = { discardAsk = false },
+            destructive = true,
+            icon = LucideIcons.Trash2,
+        ) {
+            Text(
+                stringResource(R.string.photo_discard_body),
+                style = ClearType.Body, color = com.chethan616.clearpdf.ui.theme.clear.inkSoft,
+            )
         }
     }
 
@@ -820,7 +870,8 @@ private fun PhotoEditScreen(
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
             val ink = rememberGlassInk(Color.White)
             Box(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxWidth()) {
+                // the bars a phone's width in the middle of a larger screen (#157), the picture as wide as it likes
+                Column(Modifier.fillMaxWidth().largeScreenColumn()) {
                     Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -859,7 +910,7 @@ private fun PhotoEditScreen(
                 }
 
                 Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().largeScreenColumn().padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1008,17 +1059,54 @@ private fun PhotoEditScreen(
                                     }
                                     if (l != null) {
                                         Spacer(Modifier.weight(1f))
-                                        // the font, shown in itself
+                                        // the font, shown in itself: opens the list of fonts (#174)
                                         Box(
-                                            Modifier.size(42.dp).clip(CircleShape).pressable({
-                                                l.font = (l.font + 1) % LABEL_FONTS
-                                                lastFont = l.font
-                                                marksVersion++
-                                                feel(Feel.Tick)
-                                            }, pressedScale = 0.88f),
+                                            Modifier.size(42.dp).onGloballyPositioned { fontButton = it.boundsInWindow() }
+                                                .clip(CircleShape).pressable({
+                                                    fontMenu = l to fontButton
+                                                    feel(Feel.Tick)
+                                                }, pressedScale = 0.88f)
+                                                .semantics { contentDescription = fontChoose },
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(stringResource(R.string.photo_font_sample), style = TextStyle(fontFamily = fontFamily(if (marksVersion >= 0) l.font else 0), fontWeight = FontWeight.Bold, fontSize = 17.sp), color = ink.color)
+                                        }
+                                        fontMenu?.let { (forLabel, at) ->
+                                            com.chethan616.clearpdf.ui.glass.GlassMenuLayout(at, { fontMenu = null }) {
+                                                Spacer(Modifier.height(6.dp))
+                                                val menuInk = com.chethan616.clearpdf.ui.glass.LocalGlassInk.current
+                                                // each font's name in the font itself; the label's own one ticked
+                                                for (i in 0 until LabelFonts.count) {
+                                                    Row(
+                                                        Modifier.fillMaxWidth().pressable({
+                                                            forLabel.font = i
+                                                            lastFont = i
+                                                            marksVersion++
+                                                            fontMenu = null
+                                                        }).padding(horizontal = 16.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text(
+                                                            LabelFonts.name(i), style = TextStyle(fontFamily = LabelFonts.family(i), fontWeight = FontWeight.Bold, fontSize = 18.sp),
+                                                            color = menuInk, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                                                        )
+                                                        if (forLabel.font == i) Icon(LucideIcons.Check, null, tint = menuInk.copy(alpha = 0.8f), modifier = Modifier.size(19.dp))
+                                                    }
+                                                }
+                                                // one of the user's own (.ttf, .otf)
+                                                Row(
+                                                    Modifier.fillMaxWidth().pressable({
+                                                        fontFor = forLabel
+                                                        fontMenu = null
+                                                        pickFont.launch(FontMimeTypes)
+                                                    }).padding(horizontal = 16.dp, vertical = 11.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(stringResource(R.string.photo_font_add), style = ClearType.BodyStrong, color = menuInk, modifier = Modifier.weight(1f))
+                                                    Icon(LucideIcons.Plus, null, tint = menuInk.copy(alpha = 0.65f), modifier = Modifier.size(19.dp))
+                                                }
+                                                Spacer(Modifier.height(6.dp))
+                                            }
                                         }
                                         // plain, on a tag, outlined
                                         Box(
@@ -1079,7 +1167,7 @@ private fun PhotoEditScreen(
                     BasicTextField(
                         value = typed,
                         onValueChange = { typed = it },
-                        modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 28.dp).focusRequester(focus),
+                        modifier = Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 28.dp).typingLayer().focusRequester(focus),
                         textStyle = TextStyle(
                             color = Color(if (marksVersion >= 0) l.color else 0),
                             fontSize = 30.sp,
@@ -1150,7 +1238,7 @@ private fun exifFrame(file: File): PhotoFrame {
 @Composable
 private fun ModeSwitch(mode: Mode, modifier: Modifier, onPick: (Mode) -> Unit) {
     val ink = rememberGlassInk(Color.White)
-    BoxWithConstraints(modifier.height(48.dp).then(ink.modifier).glassBar().padding(4.dp)) {
+    BoxWithConstraints(modifier.height(48.dp).then(ink.modifier).glassBar(edge = ink.edge, lift = ink.lift).padding(4.dp)) {
         val each = maxWidth / Mode.entries.size
         val x by animateDpAsState(each * mode.ordinal, spring(dampingRatio = 0.78f, stiffness = 520f), label = "modeLight")
         Box(Modifier.offset(x = x).width(each).fillMaxHeight().clip(ChromeCapsule).background(Candy.Sky))
@@ -1278,7 +1366,7 @@ private fun ToolTab(icon: ImageVector, label: String, selected: Boolean, dot: Bo
         }
         Text(
             label,
-            style = ClearType.Label.copy(fontSize = 10.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
+            style = ClearType.Label.copy(fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
             color = if (selected) ink else ink.copy(alpha = 0.62f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

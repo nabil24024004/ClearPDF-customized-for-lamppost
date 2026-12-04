@@ -2,6 +2,7 @@ package com.chethan616.clearpdf.ui.viewer
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,9 @@ enum class ViewerTool {
 
     /** Edit PDF: the page's own text and images. */
     Edit,
+
+    /** Measure (#159): distances, perimeters and areas at the page's scale, and setting that scale. */
+    Measure,
 }
 
 /** The text-markup sub-tools, in the sub-toolbar's order. */
@@ -36,7 +40,7 @@ enum class TextMarkup { Highlight, Underline, Strikethrough }
 enum class CommentMode { Text, Voice }
 
 /** What the bottom sheet over the viewer shows. */
-enum class ViewerSheet { None, More, ViewSettings, Attachments, Bookmarks, Comments, MoreTools, Signatures, SaveAs, SlideNotes, Info }
+enum class ViewerSheet { None, More, ViewSettings, Attachments, Bookmarks, Comments, Signatures, SaveAs, SlideNotes, Info }
 
 /**
  * The viewer's own state for one document, beside the page view ([ViewerState]): whether the
@@ -51,6 +55,10 @@ class ViewerController {
     var tool by mutableStateOf(ViewerTool.None)
     var markup by mutableStateOf(TextMarkup.Highlight)
     var commentMode by mutableStateOf(CommentMode.Text)
+
+    /** What the Measure tool takes, and the points it has so far. */
+    var measureMode by mutableStateOf(MeasureMode.Distance)
+    val measure = MeasureState()
 
     var sheet by mutableStateOf(ViewerSheet.None)
 
@@ -69,6 +77,12 @@ class ViewerController {
 
     /** The Pages screen (thumbnails, and organizing) covers the viewer. */
     var pagesOpen by mutableStateOf(false)
+
+    /**
+     * The docked bottom bar's height in pixels, measured as it is drawn (a formatting panel makes it
+     * taller). A box being typed in keeps clear of it (#197).
+     */
+    var toolBarPx by mutableFloatStateOf(0f)
 
     /** The Go to page dialog. */
     var goToPage by mutableStateOf(false)

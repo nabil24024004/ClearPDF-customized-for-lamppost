@@ -1,5 +1,8 @@
 package com.chethan616.clearpdf.ui.glass
 
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.background
 import androidx.compose.ui.draw.drawWithContent
 
 import androidx.compose.runtime.setValue
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.chethan616.clearpdf.ui.theme.clear
 import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -77,8 +81,22 @@ private fun Modifier.glassControl(
     adaptWash: Boolean = true,
     /** Told the control's surround reading (the morph that grows out of a round button carries it on). */
     aroundOut: ((SurroundLuminance?) -> Unit)? = null,
+    /** A hairline round it ([InkProbe.edge]), read while drawing. */
+    edge: () -> Color = { Color.Unspecified },
+    /** How much it is over light print ([InkProbe.lift]): its glass is lifted to white, read while drawing. */
+    lift: () -> Float = { 0f },
 ): Modifier {
     val backdrop = LocalBackdrop.current
+    if (solidGlass) {
+        val panel = clear.solidPanel
+        return clip(shape).drawBehind {
+            val accent = tintAt?.invoke() ?: tint
+            drawRect(if (accent.isSpecified) accent.compositeOver(panel) else panel)
+            if (surface.isSpecified) drawRect(surface)
+            fill?.invoke()?.let { drawRect(it) }
+        }.pressable(onClick, onLongClick, feel = tap)
+            .then(if (label == null) Modifier else Modifier.semantics { contentDescription = label })
+    }
     // Adaptive luminance on: the glass reads the screen around it and turns to suit, its frost,
     // colour and tint set by that instead of the glass preset. [adaptWash] false keeps the milk or
     // smoke off a control whose ink is the caller's (a chip's label), where only the glass adapts.
@@ -120,6 +138,8 @@ private fun Modifier.glassControl(
             effects = {
                 if (around != null) adaptiveGlassEffects(style, around.value, blur.toPx(), 12f.dp.toPx(), 24f.dp.toPx())
                 else glassEffects(style, blur.toPx(), 12f.dp.toPx(), 24f.dp.toPx())
+                // over a white page of print: a little frost and lifted to white glass, not grey smudges
+                lift().let { if (it > 0.01f) { blur(6.dp.toPx() * it); pageLift(it) } }
             },
             highlight = { glassHighlight(style) },
             layerBlock = { liquidPressTransform(highlight) },
@@ -138,8 +158,10 @@ private fun Modifier.glassControl(
                 // read here, while drawing, so a colour animating in changes pixels and recomposes nothing
                 val f = fill?.invoke()
                 if (f != null && f.alpha > 0f) drawRect(f)
+                drawGlassEdge(shape, edge())
             },
         )
+        .focusRing(source, corner = 100.dp)
         .combinedClickable(
             interactionSource = source,
             indication = null,
@@ -179,18 +201,36 @@ fun rememberBeat(action: () -> Unit, millis: Long = BackBeatMillis): () -> Unit 
 }
 
 /**
+ * Put on a text field that sits on glass (or straight on a screen): the field gets a layer of its own,
+ * so its blinking cursor redraws only the field (#135). Without one, every blink repaints what holds it:
+ * a [glassBar]'s clipped, offscreen content with its glass buttons, or, for a field on no surface, the
+ * whole screen (which the glass stage also records a second time for the glass over it). That repaint is
+ * what flickered with the cursor on a 120 Hz phone. The fields that never flickered all had a layer
+ * already: the note editor's (each row of a list has one), the PDF viewer's find field (its fade) and
+ * [GlassTextField] (its clip). It draws nothing itself: the field looks the same.
+ */
+fun Modifier.typingLayer(): Modifier = graphicsLayer {}
+
+/**
  * A glass bar or capsule that holds buttons of its own (a toolbar, a group of bar buttons): the glass
  * of every glass control, swelling, leaning and jiggling under the finger by Settings ▸ Motion as iOS
  * 26's bars do, while the buttons inside take the taps. Its tint and blur are the glass style's
  * (Settings ▸ liquid glass), so it shows what's under it, the page in the viewer.
  */
 @Composable
-fun Modifier.glassBar(shape: Shape = ChromeCapsule, surface: Color = Color.Unspecified, blur: Dp = 2.dp): Modifier {
+fun Modifier.glassBar(shape: Shape = ChromeCapsule, surface: Color = Color.Unspecified, blur: Dp = 2.dp, edge: Color = Color.Unspecified, lift: Float = 0f): Modifier {
+    if (solidGlass) {
+        val panel = clear.solidPanel
+        return clip(shape).background(if (surface.isSpecified) surface.compositeOver(panel) else panel)
+    }
     val backdrop = LocalBackdrop.current
     val scope = rememberCoroutineScope()
     val highlight = remember(scope) { InteractiveHighlight(scope) }
     val around = rememberSurroundLuminance()
+    // the user's own glass (Settings ▸ Liquid glass), as every other surface wears it
     val style = if (around != null) GlassSettings.style.adaptiveBase else GlassSettings.style
+    val currentEdge by rememberUpdatedState(edge)
+    val currentLift by rememberUpdatedState(lift)
     return this
         .then(around?.modifier ?: Modifier)
         .drawBackdrop(
@@ -200,12 +240,15 @@ fun Modifier.glassBar(shape: Shape = ChromeCapsule, surface: Color = Color.Unspe
             effects = {
                 if (around != null) adaptiveGlassEffects(style, around.value, blur.toPx(), 12f.dp.toPx(), 24f.dp.toPx())
                 else glassEffects(style, blur.toPx(), 12f.dp.toPx(), 24f.dp.toPx())
+                // over a white page of print: a little frost and lifted to white glass, not grey smudges
+                currentLift.let { if (it > 0.01f) { blur(6.dp.toPx() * it); pageLift(it) } }
             },
             highlight = { glassHighlight(style) },
             layerBlock = { liquidPressTransform(highlight) },
             onDrawSurface = {
                 if (around != null) drawRect(adaptiveWash(around.value).let { it.copy(alpha = it.alpha * 0.7f) })
                 if (surface.isSpecified) drawRect(surface.glassTint(style))
+                drawGlassEdge(shape, currentEdge)
             },
         )
         .then(highlight.modifier)
@@ -236,7 +279,7 @@ fun GlassPill(
         Row(
             modifier
                 .then(probe.modifier)
-                .glassControl(ChromeCapsule, onClick, onLongClick, tint, if (tintAt != null) Color.Unspecified else surface, blur, label, tap = tap, bloom = true, tintAt = tintAt)
+                .glassControl(ChromeCapsule, onClick, onLongClick, tint, if (tintAt != null) Color.Unspecified else surface, blur, label, tap = tap, bloom = true, tintAt = tintAt, edge = { probe.edge }, lift = { probe.lift })
                 .height(height)
                 .padding(horizontal = horizontalPadding),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -290,6 +333,9 @@ fun GlassChip(
  */
 val ChromeCapsule = com.kyant.shapes.Capsule
 
+/** The least a finger should have to hit (Material and WCAG: 48 dp), whatever the glyph's size. */
+val MinTouch = 48.dp
+
 /** The old app's header circle: 40 dp of natural glass (no wash), so every header reads the same. */
 val HeaderButtonSize = 40.dp
 
@@ -301,7 +347,7 @@ fun HeaderGlassButton(onClick: () -> Unit, label: String, modifier: Modifier = M
 
 /** Material's rounded arrow_back_ios_new, the old app's Back glyph. */
 val BackArrow: ImageVector by lazy {
-    ImageVector.Builder("BackArrow", 24.dp, 24.dp, 24f, 24f).addPath(
+    ImageVector.Builder("BackArrow", 24.dp, 24.dp, 24f, 24f, autoMirror = true).addPath(
         PathParser().parsePathString(
             "M16.62,2.99c-0.49,-0.49 -1.28,-0.49 -1.77,0L6.54,11.3c-0.39,0.39 -0.39,1.02 0,1.41l8.31,8.31c0.49,0.49 1.28,0.49 1.77,0 0.49,-0.49 0.49,-1.28 0,-1.77L9.38,12l7.25,-7.25c0.48,-0.48 0.48,-1.28 -0.01,-1.76z"
         ).toNodes(),
@@ -347,6 +393,8 @@ fun GlassCircle(
     label: String? = null,
     ink: Color = Color.Unspecified,
     tap: Feel? = Feel.Tap,
+    /** [tint] painted solid over the glass instead of blended into it, so a white glyph keeps its contrast over a white page. */
+    solid: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     // over a document the glyph takes dark or white ink from the page around it, as the old app's
@@ -361,7 +409,7 @@ fun GlassCircle(
         val r = at
         if (r != null) {
             MorphAnchors.register(r) { CompositionLocalProvider(LocalGlassInk provides inkNow) { glyph() } }
-            MorphAnchors.setTint(r, tint)
+            MorphAnchors.setTint(r, tint, solid)
             MorphAnchors.setSurround(r, around[0])
         }
         onDispose { if (r != null) { MorphAnchors.unregister(r); MorphAnchors.setSurround(r, null) } }
@@ -373,7 +421,7 @@ fun GlassCircle(
                 // stepped aside while its glass is a menu: not drawn at all (a layer's alpha alone left it in
                 // the copy of the screen the menu's glass bends, where the lens smeared its glyph)
                 .drawWithContent { if (at?.let { MorphAnchors.hides(it) } != true) drawContent() }
-                .size(size).glassControl(CircleShape, onClick, onLongClick, tint, surface, 2.dp, label, tap = tap, bloom = true, candyBase = false, aroundOut = { around[0] = it }),
+                .size(size).glassControl(CircleShape, onClick, onLongClick, tint, surface, 2.dp, label, fill = if (solid && tint.isSpecified) ({ tint }) else null, tap = tap, bloom = true, candyBase = false, aroundOut = { around[0] = it }, edge = { probe.edge }, lift = { probe.lift }),
             contentAlignment = Alignment.Center,
         ) { content() }
     }

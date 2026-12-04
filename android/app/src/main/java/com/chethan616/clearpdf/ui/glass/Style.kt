@@ -91,7 +91,9 @@ object GlassSettings {
             }
             java.io.File(context.filesDir, CUSTOM_FILE).outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
             val image = bitmap.asImageBitmapCompat()
+            val bright = brightness(bitmap)
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                customBrightness = bright
                 customWallpaper = image
                 updateWallpaper(context, Wallpaper.Custom)
             }
@@ -103,7 +105,35 @@ object GlassSettings {
 
     private fun loadCustom(context: Context) {
         val f = java.io.File(context.filesDir, CUSTOM_FILE)
-        customWallpaper = if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.path)?.asImageBitmapCompat() else null
+        val bitmap = if (f.exists()) android.graphics.BitmapFactory.decodeFile(f.path) else null
+        customBrightness = bitmap?.let(::brightness) ?: 0f
+        customWallpaper = bitmap?.asImageBitmapCompat()
+    }
+
+    /**
+     * How bright the wallpaper's bright parts are (0..1): the luminance three quarters of the way up
+     * its spread, on a small copy. Not the mean: text lost on a bright sky over a dark hill is what
+     * matters (#215).
+     */
+    var customBrightness: Float by mutableStateOf(0f)
+        private set
+
+    private fun brightness(b: android.graphics.Bitmap): Float = runCatching {
+        val s = android.graphics.Bitmap.createScaledBitmap(b, 32, 32, true)
+        val px = IntArray(32 * 32)
+        s.getPixels(px, 0, 32, 0, 0, 32, 32)
+        val l = px.map { c -> (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f }.sorted()
+        l[(l.size * 3) / 4]
+    }.getOrDefault(0f)
+
+    /**
+     * The shade a custom wallpaper takes under the dark theme's white words: as much as brings its
+     * bright parts down to where white reads, none for a photo dark enough already (#215).
+     */
+    fun customShade(dark: Boolean): Float {
+        if (wallpaper != Wallpaper.Custom || customWallpaper == null || !dark) return 0f
+        val b = customBrightness
+        return if (b <= 0.34f) 0f else (1f - 0.34f / b).coerceIn(0f, 0.62f)
     }
 
     var style: GlassStyle by mutableStateOf(GlassStyle.Default)
@@ -115,6 +145,20 @@ object GlassSettings {
      */
     var adaptive: Boolean by mutableStateOf(false)
         private set
+
+    /**
+     * Reduce transparency (Settings ▸ Look & feel, in Liquid Glass): nothing shows through. Every glass
+     * surface (buttons, title pills, bars, tabs, menus, sheets, panels) is drawn solid in the theme's
+     * frost (#158); the wallpaper, colours and motion stay. Clean is solid surfaces already, so it is
+     * not offered there. Off by default, on by default when the system asks for high contrast.
+     */
+    var reduceTransparency: Boolean by mutableStateOf(false)
+        private set
+
+    fun updateReduceTransparency(context: Context, on: Boolean) {
+        reduceTransparency = on
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("reduceTransparency", on).apply()
+    }
 
     fun updateAdaptive(context: Context, on: Boolean) {
         adaptive = on
@@ -144,6 +188,7 @@ object GlassSettings {
         }
         haptics = p.getBoolean("haptics", true)
         adaptive = p.getBoolean("adaptive", false)
+        reduceTransparency = p.getBoolean("reduceTransparency", SystemAccessibility.highContrast(context))
         wallpaper = runCatching { Wallpaper.valueOf(p.getString("wallpaper", null) ?: "Aurora") }.getOrDefault(Wallpaper.Aurora)
         if (wallpaper == Wallpaper.Custom) loadCustom(context)
         if (wallpaper == Wallpaper.Custom && customWallpaper == null) wallpaper = Wallpaper.Aurora
@@ -190,9 +235,16 @@ fun BackdropEffectScope.glassEffects(
     )
 }
 
-/** A surface wash at the user's tint. */
-fun Color.glassTint(style: GlassStyle): Color =
-    if (style.tint == 1f) this else copy(alpha = (alpha * style.tint).coerceIn(0f, 1f))
+/**
+ * A surface wash at the user's tint. Before Android 12 there's no blur (nor colour controls) to tell
+ * the presets apart, so there the wash also stands in for the preset's frost: Frosted milkier,
+ * Crystal clearer (#154: on Android 11 every preset looked the same).
+ */
+fun Color.glassTint(style: GlassStyle): Color {
+    val frost = if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) 1f + 0.45f * style.blur.coerceIn(0f, 3f) else 1f
+    val k = style.tint * frost
+    return if (k == 1f) this else copy(alpha = (alpha * k).coerceIn(0f, 1f))
+}
 
 /** The specular rim at the user's strength. */
 fun glassHighlight(style: GlassStyle, base: Highlight = Highlight.Default): Highlight? =

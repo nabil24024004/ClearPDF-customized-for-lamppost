@@ -34,7 +34,11 @@ import java.io.FileOutputStream
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+/**
+ * The app's window. There is one main window (single task: the launcher, widgets and files other
+ * apps open all come back to it); [WindowActivity] is the same window opened again beside it (#152).
+ */
+open class MainActivity : ComponentActivity() {
 
     override fun attachBaseContext(newBase: android.content.Context) {
         super.attachBaseContext(com.chethan616.clearpdf.ui.utils.AppLocale.wrap(newBase))
@@ -65,7 +69,12 @@ class MainActivity : ComponentActivity() {
     private val pickMany = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> vm.onFilesPicked(pickKind, uris) }
     private val pickOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> vm.onFilesPicked(pickKind, listOfNotNull(uri)) }
 
-    private val saveCopy = registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri -> vm.copyTo(uri) }
+    // Save a copy as the file's own type (#185): opened as a PDF save, the picker added ".pdf" to a Word
+    // document's name and stored it as a PDF ("Report.docx.pdf"), which nothing could open
+    private val saveCopy = registerForActivityResult(object : ActivityResultContracts.CreateDocument("application/pdf") {
+        override fun createIntent(context: android.content.Context, input: String): Intent =
+            super.createIntent(context, input).setType(com.chethan616.clearpdf.engine.DocumentTypes.mimeOf(input))
+    }) { uri -> vm.copyTo(uri) }
     private val takePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok -> vm.onScanPhoto(ok) }
     private val pickImage = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> vm.addImage(uri) }
     private val pickSignature = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> vm.importSignatureImage(uri) }
@@ -76,6 +85,34 @@ class MainActivity : ComponentActivity() {
     private val pickAudio = registerForActivityResult(ActivityResultContracts.GetContent()) { uri -> vm.onAudioPicked(uri) }
     private val takeNotePhoto = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok -> vm.onNoteCamera(ok) }
 
+    private var pendingCameraUri: Uri? = null
+    private var pendingNoteCamera = false
+    private val photoPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val uri = pendingCameraUri
+        pendingCameraUri = null
+        if (granted && uri != null) launchSafely { (if (pendingNoteCamera) takeNotePhoto else takePhoto).launch(uri) }
+        else {
+            if (pendingNoteCamera) vm.onNoteCamera(false) else vm.onScanPhoto(false)
+            vm.tell(getString(R.string.main_error_not_allowed))
+        }
+    }
+
+    private fun requestPhoto(uri: Uri, note: Boolean) {
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            launchSafely { (if (note) takeNotePhoto else takePhoto).launch(uri) }
+        } else {
+            pendingCameraUri = uri
+            pendingNoteCamera = note
+            photoPermission.launch(android.Manifest.permission.CAMERA)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingCameraUri", pendingCameraUri?.toString())
+        outState.putBoolean("pendingNoteCamera", pendingNoteCamera)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // transparent system bars with no contrast scrim: every screen paints the bands behind the
         // status bar and the navigation buttons itself, in its own colours (AppRoot)
@@ -85,9 +122,12 @@ class MainActivity : ComponentActivity() {
         )
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
+        pendingCameraUri = savedInstanceState?.getString("pendingCameraUri")?.let(Uri::parse)
+        pendingNoteCamera = savedInstanceState?.getBoolean("pendingNoteCamera") == true
         com.chethan616.clearpdf.ui.utils.AppLocale.migrateLegacyLocale(this)
         if (savedInstanceState == null) openFromIntent(intent)
         collectRequests()
+        if (savedInstanceState == null) vm.offerCrashReport(this)
         GlassSettings.load(this)
         setContent {
             ClearApp(
@@ -107,6 +147,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch { for (u in vm.leave) finish() }
         lifecycleScope.launch { for ((file, name) in vm.prints) print(file, name) }
         lifecycleScope.launch { for (name in vm.saveCopyRequests) launchSafely { saveCopy.launch(name) } }
+        lifecycleScope.launch { for (ask in vm.authRequests) com.chethan616.clearpdf.ui.AppLock.ask(this@MainActivity, ask.title, then = ask.then) }
         lifecycleScope.launch {
             for (kind in vm.filePicks) {
                 pickKind = kind
@@ -125,7 +166,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             for (f in vm.cameraShots) {
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
-                launchSafely { takePhoto.launch(uri) }
+                requestPhoto(uri, note = false)
             }
         }
         lifecycleScope.launch { for (d in vm.imagePicks) launchSafely { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
@@ -135,7 +176,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             for (f in vm.noteCameraShots) {
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", f)
-                launchSafely { takeNotePhoto.launch(uri) }
+                requestPhoto(uri, note = true)
             }
         }
         // the folder picker opens at Documents, where PDFs usually are (Download itself can't be chosen)
@@ -164,6 +205,13 @@ class MainActivity : ComponentActivity() {
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean =
         vm.viewerKey(keyCode, event.isCtrlPressed) || super.onKeyDown(keyCode, event)
 
+    // Split screen with a second window (#152): both are resumed at once, so coming back to this one
+    // is no resume; what the other window changed in Recent shows when this one is touched again.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isInMultiWindowMode) vm.reloadRecentList()
+    }
+
     override fun onUserInteraction() {
         super.onUserInteraction()
         lastTouch = System.currentTimeMillis()
@@ -187,6 +235,18 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         vm.onResumed()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vm.onAppStarted()
+        // with the app locked, the recent apps screen shows no picture of what's open (#187)
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!vm.appLock)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        vm.onAppStopped()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -51,6 +51,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** A message for the snackbar, with an optional action. */
@@ -105,7 +106,21 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private val imageBudget: Int = run {
         val am = app.getSystemService(ActivityManager::class.java)
         val heapMb = (am?.largeMemoryClass ?: 256).coerceAtLeast(64)
-        (heapMb / 4).coerceIn(32, 192) * 1024 * 1024
+        // a phone Android counts as low on memory keeps half as many page pictures (#210)
+        val share = if (am?.isLowRamDevice == true) 8 else 4
+        (heapMb / share).coerceIn(24, 192) * 1024 * 1024
+    }
+
+    /** Offers last time's crash report once, to share (it never leaves the phone otherwise). */
+    fun offerCrashReport(activity: android.app.Activity) {
+        val report = com.chethan616.clearpdf.CrashReport.take(getApplication()) ?: return
+        tell(text(R.string.crash_last_time), text(R.string.crash_share)) {
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(android.content.Intent.EXTRA_SUBJECT, "Artefact crash report")
+                .putExtra(android.content.Intent.EXTRA_TEXT, report)
+            runCatching { activity.startActivity(android.content.Intent.createChooser(send, null)) }
+        }
     }
 
     fun tell(text: String, actionLabel: String? = null, action: (() -> Unit)? = null) {
@@ -117,8 +132,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             val open = document?.source?.toString()
             recentList = withContext(Dispatchers.IO) {
                 recents.list().also { list ->
-                    // copies of documents that left Recent go too (#42)
-                    runCatching { files.pruneCopies(list.map { it.uri }, open) }
+                    // copies of documents that left Recent go too (#42), unless a folder keeps the document (#192)
+                    runCatching { files.pruneCopies(list.map { it.uri } + folders.keptUris(), open, keepCopies) }
                 }
             }
             // the stars the lists showed at once that the file now agrees with
@@ -135,6 +150,50 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** The document another app is opening in PdfCraft, until it opens. */
     private var otherAppUri: Uri? = null
 
+    companion object {
+        /** Every window's view model (#152), for what one window must know of the others. Main thread only. */
+        private val windows = mutableListOf<AppViewModel>()
+    }
+
+    init {
+        windows += this
+    }
+
+    override fun onCleared() {
+        windows -= this
+        super.onCleared()
+    }
+
+    /** Whether [uri] is the document open in another window. */
+    fun openElsewhere(uri: Uri): Boolean {
+        val key = uri.toString()
+        return windows.any { it !== this && (it.document?.source?.toString() == key || it.editingMarkdown?.uri?.toString() == key) }
+    }
+
+    /**
+     * Open [row] in a window of its own beside this one (#152): split screen, or a tablet's desktop.
+     * The window is [com.chethan616.clearpdf.WindowActivity], a task of its own each time; closing
+     * its document closes it.
+     */
+    fun openInNewWindow(row: com.chethan616.clearpdf.ui.home.FileRow) {
+        val uri = Uri.parse(row.key)
+        if (document?.source?.toString() == row.key || openElsewhere(uri)) return tell(text(R.string.msg_open_in_other_window))
+        intents.trySend(
+            Intent(getApplication(), com.chethan616.clearpdf.WindowActivity::class.java)
+                .setAction(Intent.ACTION_VIEW)
+                .setData(uri)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT or
+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
+                ),
+        )
+    }
+
+    /** Recent read again, nothing else: another window may have opened or starred a file meanwhile. */
+    fun reloadRecentList() {
+        viewModelScope.launch { recentList = withContext(Dispatchers.IO) { recents.list() } }
+    }
+
     /** Fires when a document another app opened is closed: the activity finishes, back to that app. */
     val leave = Channel<Unit>(Channel.CONFLATED)
 
@@ -144,9 +203,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * as the reference does (#47).
      */
     fun open(uri: Uri, password: String? = null, fromOtherApp: Boolean = false, copy: File? = null, fromPreview: Boolean = false) {
+        // open in another window already (#152): both would edit the one working copy
+        if (openElsewhere(uri)) return tell(text(R.string.msg_open_in_other_window))
         otherAppUri = uri.takeIf { fromOtherApp }
         // from Quick Preview the desk never shows: a plain ground until the document rises over it
         if (fromPreview) expandingPreview = true
+        // its page, drawn where the preview's card showed it while the document opens (no blank gap)
+        expandingCopy = if (fromPreview) copy?.absolutePath else null
+        expandingPage = null
         // a file opened from another app comes to the front, not under Settings
         settingsOpen = false
         showLicences = false
@@ -198,6 +262,13 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** Opening a document from Quick Preview: the desk stays hidden until the document covers it. */
     var expandingPreview by mutableStateOf(false)
 
+    /** The file Quick Preview handed over, whose first page stands in while the document opens. */
+    var expandingCopy: String? = null
+        private set
+
+    /** That first page, once drawn: the hand-off's stand-in, then the viewer's until its own render. */
+    var expandingPage: androidx.compose.ui.graphics.ImageBitmap? = null
+
     /** The password dialog's answer: try again with [password], or give up (null). */
     fun answerPassword(password: String?) {
         val req = passwordRequest ?: return
@@ -219,12 +290,27 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         }
     }
 
-    private suspend fun openFile(eng: Engine, uri: Uri, file: File, password: String?) {
+    private suspend fun openFile(eng: Engine, uri: Uri, file: File, password: String?, asPages: Boolean = false) {
+        // a Markdown file opens as a note (#136), unless asked for as pages (or it isn't UTF-8 text)
+        if (!asPages && DocumentTypes.isMarkdownName(file.name)) {
+            val text = withContext(Dispatchers.IO) { markdownText(file) }
+            if (text != null) {
+                val source = uri.takeIf { it.scheme == "content" || it.scheme == "file" }
+                val writable = withContext(Dispatchers.IO) { source == null || runCatching { files.canWrite(source) }.getOrDefault(false) }
+                val folder = source?.takeIf { it.scheme == "file" }?.path?.let { File(it).parentFile }
+                editingMarkdown = OpenedMarkdown(uri, file, file.name, text, otherAppUri == uri, writable, file.lastModified(), folder)
+                withContext(Dispatchers.IO) {
+                    recents.touch(RecentFile(uri.toString(), file.name, System.currentTimeMillis(), 1, file.length(), 0))
+                }
+                refreshRecents()
+                return
+            }
+        }
         // a mind map (OPML) opens as a map to look at, and can be made into a mind-map note
         if (com.chethan616.clearpdf.engine.DocumentTypes.isMindMapName(file.name)) {
             val doc = withContext(Dispatchers.IO) {
-                runCatching { if (file.length() < 8L shl 20) com.chethan616.clearpdf.ui.notes.mindFromOpml(file.readText()) else null }.getOrNull()
-            } ?: return tell(text(R.string.msg_not_opml))
+                runCatching { if (file.length() < 8L shl 20) com.chethan616.clearpdf.ui.notes.mindFromFile(file.readText()) else null }.getOrNull()
+            } ?: return tell(text(R.string.msg_not_map))
             previewingMap = OpenedMap(uri, file.name, doc, otherAppUri == uri)
             withContext(Dispatchers.IO) {
                 recents.touch(RecentFile(uri.toString(), file.name, System.currentTimeMillis(), 1, file.length(), 0))
@@ -245,6 +331,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             document?.let { saveAndClose(eng, it) }
             val info = eng.command { open(file.absolutePath, password) }
             val images = PageImages(eng, info.id, viewModelScope, imageBudget)
+            // from Quick Preview: its page stands in until the viewer's own render arrives
+            expandingPage?.let { images.seedBase(0, it) }
             val source = uri.takeIf { it.scheme == "content" || it.scheme == "file" }
             val doc = OpenDocument(info.id, info, source, file, images, password, eng, viewModelScope)
             doc.fromOtherApp = otherAppUri == uri
@@ -293,6 +381,32 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** A document that couldn't be saved back to where it came from, waiting for Save a copy or Discard. */
     var readOnlyPrompt by mutableStateOf<OpenDocument?>(null)
         private set
+
+    /** The question waiting for its answer: a page about to move, turn, be deleted or be cropped. */
+    var confirmRequest by mutableStateOf<ConfirmRequest?>(null)
+        private set
+
+    /** What yes does, kept beside the question it answers. */
+    private var confirmAction: (() -> Unit)? = null
+
+    /**
+     * Ask [request] before doing [onYes]. One question at a time: a second asked while one is open is
+     * dropped rather than stacking a dialog over it.
+     */
+    fun ask(request: ConfirmRequest, onYes: () -> Unit) {
+        if (confirmRequest != null) return
+        confirmRequest = request
+        confirmAction = onYes
+    }
+
+    /** The question's answer: yes runs its action, once the dialog has closed. */
+    fun answerConfirm(yes: Boolean) {
+        confirmRequest ?: return
+        val action = confirmAction
+        confirmRequest = null
+        confirmAction = null
+        if (yes) action?.invoke()
+    }
 
     /** Leave the viewer: changes are saved first, as the reference does (no prompt). */
     fun closeDocument() {
@@ -368,14 +482,34 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         doc.images.close()
         doc.search.clear()
         // the working copy isn't kept when the original can be read again (#42)
-        doc.source?.let { src -> withContext(Dispatchers.IO) { runCatching { files.dropCopyIfReachable(src) } } }
+        doc.source?.let { src -> withContext(Dispatchers.IO) { runCatching { files.dropCopyIfReachable(src, keepCopies) } } }
     }
 
     /** The app went to the background: save the open document, as the reference does. */
     fun onPause() {
         val doc = document ?: return
         if (doc.controller.tool == ViewerTool.Draw) doc.commitTool?.invoke()
-        viewModelScope.launch { save(doc) }
+        val word = wordEditing
+        viewModelScope.launch {
+            // typing on the page, and in a Word document, is part of the document: Android may kill
+            // the process after this pause, and a paragraph still only in a draft would go with it
+            // (F11). Both are written before the save, which is what makes them safe here.
+            writeEditingParagraph(doc)
+            if (word != null) commitWordPara(word)
+            save(doc)
+        }
+    }
+
+    /** The paragraph being typed in, written into the page and waited for (unlike [commitInlineEdit]). */
+    private suspend fun writeEditingParagraph(doc: OpenDocument) {
+        val para = editing ?: return
+        val typed = editDraft ?: para.text
+        editing = null
+        editDraft = null
+        if (typed == para.text) return
+        val eng = engine ?: return
+        runCatching { eng.tool("text_edit", paraArgs(para) + ("text" to typed)) }.onFailure { tell(it.userMessage) }
+        refresh(doc)
     }
 
     /**
@@ -435,7 +569,15 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
      * Run engine tool [name] on [doc] (its `doc` argument is filled in), then refresh. [onDone]
      * gets the result; a refusal is told in a snackbar.
      */
-    fun runTool(doc: OpenDocument, name: String, args: Map<String, Any?> = emptyMap(), onDone: (JSONObject) -> Unit = {}) {
+    fun runTool(
+        doc: OpenDocument,
+        name: String,
+        args: Map<String, Any?> = emptyMap(),
+        // called instead of onDone when the engine refuses, so a grid that has already moved its
+        // pages can put them back
+        onError: () -> Unit = {},
+        onDone: (JSONObject) -> Unit = {},
+    ) {
         val eng = engine ?: return
         viewModelScope.launch {
             try {
@@ -444,6 +586,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 onDone(r)
             } catch (e: MobileException) {
                 tell(e.userMessage)
+                // a grid that moved its pages in advance puts them back
+                onError()
             }
         }
     }
@@ -475,7 +619,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         }
         val info = doc.info
         val blocked = when (tool) {
-            ViewerTool.Comment, ViewerTool.Markup, ViewerTool.Draw, ViewerTool.Text -> !info.allowsAnnotation
+            ViewerTool.Comment, ViewerTool.Markup, ViewerTool.Draw, ViewerTool.Text, ViewerTool.Measure -> !info.allowsAnnotation
             ViewerTool.FillSign -> !info.allowsFormFilling && !info.allowsAnnotation
             ViewerTool.Edit -> info.readOnlyReason != null || !info.allowsAssembly && info.encrypted
             ViewerTool.None -> false
@@ -699,6 +843,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** The place chosen for Save a copy (null: cancelled). The document is saved first, then its file copied. */
     fun copyTo(target: Uri?) {
         if (rowCopyTo(target)) return
+        if (markdownCopyTo(target)) return
         val doc = copyOf ?: return
         copyOf = null
         val then = afterCopy
@@ -800,7 +945,22 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** The viewer's bottom toolbar as the user arranged it (More tools ▸ Customize toolbar). */
     val quickToolbar = com.chethan616.clearpdf.ui.viewer.QuickToolbarPrefs(app)
     private val appPrefs = app.getSharedPreferences("app", android.content.Context.MODE_PRIVATE)
-    private val bookmarkStore = UserBookmarks(File(app.filesDir, "bookmarks.json"))
+
+    /**
+     * Settings > Reading > Keep copies of opened files (#149). Off (the default): a document's copy goes
+     * when it closes, so the app's storage doesn't grow with every file opened. On: files other apps
+     * shared once stay openable from Recent.
+     */
+    var keepCopies by mutableStateOf(appPrefs.getBoolean("keepCopies", false))
+        private set
+
+    fun updateKeepCopies(on: Boolean) {
+        keepCopies = on
+        appPrefs.edit().putBoolean("keepCopies", on).apply()
+        if (!on) refreshRecents()
+    }
+
+    private val bookmarkStore = UserBookmarks.of(File(app.filesDir, "bookmarks.json"))
 
     /** The Search tab's last searches, newest first (kept on the phone, as the reference keeps them). */
     var recentSearches by mutableStateOf(appPrefs.getString("recentSearches", null)?.split('\n')?.filter { it.isNotBlank() } ?: emptyList())
@@ -909,6 +1069,19 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     private var nightModeDefaultState by mutableStateOf(appPrefs.getBoolean("nightMode", false))
     val savedNightMode: Boolean get() = nightModeDefaultState
 
+    /**
+     * Where the viewer's bars sit (View settings ▸ Toolbars; remembered app-wide): beside the page (the
+     * page area runs between the top row and the dock, so they never cover it), or over it (the page
+     * runs under both, as the viewer first had it).
+     */
+    var barsOverPage by mutableStateOf(appPrefs.getBoolean("barsOverPage", false))
+        private set
+
+    fun updateBarsOverPage(on: Boolean) {
+        barsOverPage = on
+        appPrefs.edit().putBoolean("barsOverPage", on).apply()
+    }
+
     /** Two pages side by side in continuous mode (View settings; remembered app-wide). */
     var twoPages by mutableStateOf(appPrefs.getBoolean("twoPages", false))
         private set
@@ -927,6 +1100,48 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putString("pageMode", if (mode == com.chethan616.clearpdf.ui.viewer.PageMode.SinglePage) "single" else "continuous").apply()
     }
 
+    /** Whether the bars name each tool under its glyph (Preferences; on as it comes). */
+    var toolbarLabels by mutableStateOf(appPrefs.getBoolean("toolbarLabels", true))
+        private set
+
+    /** Settings ▸ Look ▸ System font (#150): the phone's own font instead of Outfit. */
+    fun updateSystemFont(on: Boolean) {
+        com.chethan616.clearpdf.ui.theme.AppFont.system = on
+        appPrefs.edit().putBoolean("systemFont", on).apply()
+    }
+
+    fun updateToolbarLabels(on: Boolean) {
+        toolbarLabels = on
+        appPrefs.edit().putBoolean("toolbarLabels", on).apply()
+    }
+
+    /**
+     * Settings ▸ Home categories (#134): the desk's chips after All, in the order they are set, each
+     * shown or hidden. All of them, in the app's order, until someone changes it. A kind added later
+     * joins at the end, shown.
+     */
+    var homeCategories by mutableStateOf(loadHomeCategories())
+        private set
+
+    private fun loadHomeCategories(): List<Pair<com.chethan616.clearpdf.ui.home.DeskFilter, Boolean>> {
+        val kinds = com.chethan616.clearpdf.ui.home.DeskFilter.entries.filter { it != com.chethan616.clearpdf.ui.home.DeskFilter.All }
+        val saved = appPrefs.getString("homeCategories", null) ?: return kinds.map { it to true }
+        val read = saved.split(',').mapNotNull { s ->
+            val hidden = s.startsWith("-")
+            kinds.firstOrNull { it.name == s.removePrefix("-") }?.let { it to !hidden }
+        }.distinctBy { it.first }
+        return read + kinds.filter { k -> read.none { it.first == k } }.map { it to true }
+    }
+
+    fun updateHomeCategories(categories: List<Pair<com.chethan616.clearpdf.ui.home.DeskFilter, Boolean>>) {
+        homeCategories = categories
+        appPrefs.edit().putString("homeCategories", categories.joinToString(",") { (k, on) -> if (on) k.name else "-" + k.name }).apply()
+    }
+
+    /** The chips the desk shows: All, then the shown categories in their order. */
+    val homeChips: List<com.chethan616.clearpdf.ui.home.DeskFilter>
+        get() = listOf(com.chethan616.clearpdf.ui.home.DeskFilter.All) + homeCategories.filter { it.second }.map { it.first }
+
     fun setNightMode(doc: OpenDocument, on: Boolean) {
         doc.controller.nightMode = on
         setNightModeDefault(on)
@@ -938,6 +1153,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putBoolean("nightMode", on).apply()
         prefsChanged++
         document?.controller?.nightMode = on
+        // any open menu reads the page that just turned over (office and Markdown readers too)
+        com.chethan616.clearpdf.ui.glass.BackdropTurns.bump(on)
     }
 
     fun openReadingMode(doc: OpenDocument) {
@@ -957,6 +1174,24 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         appPrefs.edit().putBoolean("keepScreenOn", on).apply()
     }
 
+    /**
+     * Preferences ▸ Reading (#29): the button beside More opens another file, and holding it shares.
+     * Off, as it comes: that button is Share.
+     */
+    var openButtonInViewer by mutableStateOf(appPrefs.getBoolean("openButtonInViewer", false))
+        private set
+
+    fun updateOpenButtonInViewer(on: Boolean) {
+        openButtonInViewer = on
+        appPrefs.edit().putBoolean("openButtonInViewer", on).apply()
+    }
+
+    /** The viewer's Open button: another file from the system's picker, opened in place of [doc]. */
+    fun openAnother(doc: OpenDocument) {
+        if (doc.controller.tool != ViewerTool.None) leaveTool(doc)
+        pickFiles(FilePickKind.Open)
+    }
+
     /** The viewer's keyboard shortcuts (Preferences; off until turned on, as the reference has them). */
     var keyboardShortcuts by mutableStateOf(appPrefs.getBoolean("keyboardShortcuts", false))
         private set
@@ -973,6 +1208,17 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun setThemeChoice(t: ThemeChoice) {
         theme = t
         appPrefs.edit().putString("theme", t.name).apply()
+    }
+
+    /** Whether the app uses solid surfaces in the current app theme. */
+    var cleanAppearance by mutableStateOf(com.chethan616.clearpdf.ui.theme.savedCleanAppearance(app))
+        private set
+
+    fun updateCleanAppearance(clean: Boolean) {
+        cleanAppearance = clean
+        appPrefs.edit().putBoolean("cleanAppearance", clean).apply()
+        com.chethan616.clearpdf.widget.Widgets.refreshAll(getApplication())
+        com.chethan616.clearpdf.widget.Widgets.refreshRecent(this, force = true)
     }
 
     /**
@@ -1381,30 +1627,79 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     /** An image chosen for a signature: made transparent where it is near white, then shown on the pad. */
-    fun importSignatureImage(uri: Uri?) {
+    fun importSignatureImage(uri: Uri?, photo: File? = null) {
         if (uri == null) return
         viewModelScope.launch {
             importedSignature = withContext(Dispatchers.IO) {
                 runCatching {
-                    val src = getApplication<Application>().contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) } ?: return@runCatching null
-                    val scale = minOf(1f, 1200f / maxOf(src.width, src.height))
+                    var src = getApplication<Application>().contentResolver.openInputStream(uri).use { android.graphics.BitmapFactory.decodeStream(it) } ?: return@runCatching null
+                    if (photo != null) src = rotateForExif(photo, src)
+                    val scale = minOf(1f, 1600f / maxOf(src.width, src.height))
                     val bmp = android.graphics.Bitmap.createScaledBitmap(src, (src.width * scale).toInt().coerceAtLeast(1), (src.height * scale).toInt().coerceAtLeast(1), true)
                         .copy(android.graphics.Bitmap.Config.ARGB_8888, true)
-                    val px = IntArray(bmp.width * bmp.height)
-                    bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                    for (i in px.indices) {
-                        val p = px[i]
-                        val l = (((p shr 16) and 0xFF) * 3 + ((p shr 8) and 0xFF) * 6 + (p and 0xFF)) / 10
-                        // paper becomes transparent, ink keeps its strength
-                        val a = ((235 - l) * 255 / 120).coerceIn(0, 255)
-                        px[i] = (a shl 24) or (p and 0xFFFFFF)
-                    }
-                    bmp.setPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
-                    bmp
+                    signatureFromPaper(bmp)
                 }.getOrNull()
             }
+            photo?.delete()
             if (importedSignature == null) tell(text(R.string.msg_image_unreadable))
         }
+    }
+
+    /**
+     * Ink lifted off paper: transparent where the paper is, the ink kept, cropped to it. The paper's
+     * brightness is read around every spot (a photo's paper is lit unevenly, greyer in a shadow or a
+     * corner), so a shaded sheet comes out as clean as a scan (#186); null when there's no ink.
+     */
+    private fun signatureFromPaper(bmp: android.graphics.Bitmap): android.graphics.Bitmap? {
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        val lum = IntArray(px.size) { val p = px[it]; (((p shr 16) and 0xFF) * 3 + ((p shr 8) and 0xFF) * 6 + (p and 0xFF)) / 10 }
+        // the paper's level per cell: a bright percentile of the cell (ink is the dark minority)
+        val cell = maxOf(16, maxOf(w, h) / 24)
+        val cw = (w + cell - 1) / cell
+        val chh = (h + cell - 1) / cell
+        val level = FloatArray(cw * chh)
+        val hist = IntArray(256)
+        for (cy in 0 until chh) for (cx in 0 until cw) {
+            hist.fill(0)
+            var n = 0
+            for (y in cy * cell until minOf(h, (cy + 1) * cell)) for (x in cx * cell until minOf(w, (cx + 1) * cell)) { hist[lum[y * w + x]]++; n++ }
+            var acc = 0
+            var v = 255
+            while (v > 0) { acc += hist[v]; if (acc >= n * 0.2f) break; v-- }
+            level[cy * cw + cx] = v.toFloat()
+        }
+        var minX = w; var minY = h; var maxX = -1; var maxY = -1
+        for (y in 0 until h) {
+            // the paper's level here, blended between the cells' centres
+            val fy = ((y + 0.5f) / cell - 0.5f).coerceIn(0f, (chh - 1).toFloat())
+            val y0 = fy.toInt(); val y1 = minOf(y0 + 1, chh - 1); val ty = fy - y0
+            for (x in 0 until w) {
+                val fx = ((x + 0.5f) / cell - 0.5f).coerceIn(0f, (cw - 1).toFloat())
+                val x0 = fx.toInt(); val x1 = minOf(x0 + 1, cw - 1); val tx = fx - x0
+                val top = level[y0 * cw + x0] * (1 - tx) + level[y0 * cw + x1] * tx
+                val bottom = level[y1 * cw + x0] * (1 - tx) + level[y1 * cw + x1] * tx
+                val paper = top * (1 - ty) + bottom * ty
+                val i = y * w + x
+                val dark = paper - lum[i]
+                // a little under the paper is grain or shadow; well under it is ink, kept at full strength
+                val a = ((dark - paper * 0.12f) * 255f / (paper * 0.28f).coerceAtLeast(12f)).toInt().coerceIn(0, 255)
+                val p = px[i]
+                px[i] = (a shl 24) or (p and 0xFFFFFF)
+                if (a > 60) {
+                    if (x < minX) minX = x; if (x > maxX) maxX = x
+                    if (y < minY) minY = y; if (y > maxY) maxY = y
+                }
+            }
+        }
+        if (maxX < 0) return null
+        bmp.setPixels(px, 0, w, 0, 0, w, h)
+        val pad = maxOf(4, cell / 4)
+        val l = (minX - pad).coerceAtLeast(0); val t = (minY - pad).coerceAtLeast(0)
+        val r = (maxX + pad).coerceAtMost(w - 1); val b = (maxY + pad).coerceAtMost(h - 1)
+        return android.graphics.Bitmap.createBitmap(bmp, l, t, r - l + 1, b - t + 1)
     }
 
     // ---- Digital signatures: signing with a digital ID, and what a document's signatures say ----
@@ -1872,13 +2167,15 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val end = range.max.coerceIn(start, words.length)
         if (start == end) return
         val bytes = { upTo: Int -> words.substring(0, upTo).toByteArray(Charsets.UTF_8).size }
-        val name = para.font.lowercase()
-        val family = editFont[para.page to para.number] ?: when {
-            "courier" in name || "mono" in name || "consol" in name -> "courier"
-            "times" in name || "serif" in name && "sans" !in name || "roman" in name || "georgia" in name || "garamond" in name -> "times"
-            else -> "helvetica"
+        // In the text's own face unless a family was chosen for the paragraph: the engine takes the
+        // page's own bold or italic of it, else draws the same glyphs stroked or slanted, so the
+        // words keep their widths and the paragraph its rows (#158; a standard family re-wrapped it).
+        val one = buildMap<String, Any?> {
+            put("range", listOf(bytes(start), bytes(end)))
+            editFont[para.page to para.number]?.let { put("font", it) }
+            put("bold", bold)
+            put("italic", italic)
         }
-        val one = mapOf("range" to listOf(bytes(start), bytes(end)), "font" to family, "bold" to bold, "italic" to italic)
         // the editor shows it at once; the page follows from the engine
         val chars = com.chethan616.clearpdf.ui.viewer.StyleRun.perChar(editRuns, words.length, para.bold, para.italic)
         for (i in start until end) chars[i] = bold to italic
@@ -1900,10 +2197,19 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         runTool(doc, "text_edit", args)
     }
 
+    /** Delete a whole paragraph: a whole element, so it asks first (deleting its characters does not). */
     fun deleteParagraph(doc: OpenDocument, para: com.chethan616.clearpdf.ui.viewer.Paragraph) {
-        editSelection = null
-        editing = null
-        runTool(doc, "text_edit", paraArgs(para) + ("text" to ""))
+        ask(ConfirmRequest(
+            title = text(R.string.confirm_delete_text),
+            confirm = text(R.string.common_delete),
+            dismiss = text(R.string.common_cancel),
+            destructive = true,
+            icon = LucideIcons.Trash2,
+        )) {
+            editSelection = null
+            editing = null
+            runTool(doc, "text_edit", paraArgs(para) + ("text" to ""))
+        }
     }
 
     /** The page's colour just outside [para], for typing over it. */
@@ -1974,9 +2280,18 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         }
     }
 
+    /** Delete a picture: a whole element, so it asks first, as a paragraph does. */
     fun deleteImage(doc: OpenDocument, img: com.chethan616.clearpdf.ui.viewer.EditImage) {
-        editImage = null
-        runTool(doc, "image_edit", mapOf("page" to img.page + 1, "image" to img.number, "action" to "delete"))
+        ask(ConfirmRequest(
+            title = text(R.string.confirm_delete_image),
+            confirm = text(R.string.common_delete),
+            dismiss = text(R.string.common_cancel),
+            destructive = true,
+            icon = LucideIcons.Trash2,
+        )) {
+            editImage = null
+            runTool(doc, "image_edit", mapOf("page" to img.page + 1, "image" to img.number, "action" to "delete"))
+        }
     }
 
     /** New page text being typed in Edit PDF (Add text). */
@@ -2312,7 +2627,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                 insertFileAt = null
                 viewModelScope.launch {
                     val f = withContext(Dispatchers.IO) { copyIn(uris.first()) }
-                    runTool(doc, "page_insert_file", mapOf("path" to f.absolutePath, "at" to at))
+                    runTool(doc, "page_insert_file", mapOf("path" to f.absolutePath, "at" to at)) { tell(text(R.string.msg_page_added)) }
                 }
             }
             FilePickKind.Open -> open(uris.first())
@@ -2461,9 +2776,18 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun crop(doc: OpenDocument, page: Int?, rect: FloatArray) {
         val args = mutableMapOf<String, Any?>("rect" to rect.map { it.toDouble() })
         if (page != null) args["pages"] = listOf(page + 1)
-        runTool(doc, "page_set_box", args) {
-            toolScreen = null
-            tell(text(if (page == null) R.string.msg_crop_all else R.string.msg_crop_page))
+        // a page's shape is not something to change without being asked: a mistaken crop has to be
+        // undone from the document's history, which is not where a reader looks (F9)
+        ask(ConfirmRequest(
+            title = text(if (page == null) R.string.confirm_crop_all else R.string.confirm_crop_page),
+            confirm = text(R.string.common_tool_crop),
+            dismiss = text(R.string.common_cancel),
+            icon = LucideIcons.Crop,
+        )) {
+            runTool(doc, "page_set_box", args) {
+                toolScreen = null
+                tell(text(if (page == null) R.string.msg_crop_all else R.string.msg_crop_page))
+            }
         }
     }
 
@@ -2504,6 +2828,35 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         imageExport = ext
         organizing = true
         doc.controller.pagesOpen = true
+    }
+
+    /**
+     * [doc] split into several PDFs (#170): [every] pages a part (1: single pages), or at its top-level
+     * bookmarks; the parts are saved to Downloads, or handed to the share sheet.
+     */
+    fun splitDocument(doc: OpenDocument, every: Int, bookmarks: Boolean, share: Boolean) = job(text(R.string.msg_busy_splitting)) { eng ->
+        val dir = File(getApplication<android.app.Application>().cacheDir, "split-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val args = buildMap<String, Any?> {
+                put("doc", doc.id)
+                put("out_dir", dir.absolutePath)
+                if (bookmarks) put("bookmarks", true) else put("every", every.coerceAtLeast(1))
+            }
+            val r = eng.tool("doc_split", args)
+            val parts = r.optJSONArray("files") ?: org.json.JSONArray()
+            val made = (0 until parts.length()).map { i -> File(parts.getJSONObject(i).getString("path")).let { it to it.name } }
+            toolScreen = null
+            if (made.isEmpty()) return@job
+            if (share) {
+                val uris = withContext(Dispatchers.IO) { files.shareableAll(made) }
+                intents.trySend(Intent.createChooser(sendIntent(uris, "application/pdf"), null))
+            } else {
+                withContext(Dispatchers.IO) { for ((f, name) in made) files.saveToDownloads(f, name) }
+                tell(plural(R.plurals.msg_split_saved, made.size, made.size))
+            }
+        } finally {
+            if (!share) dir.deleteRecursively()
+        }
     }
 
     /** Pictures of [pages] (0-based) at 200 dpi, saved to Pictures/ClearPDF or handed to the share sheet. */
@@ -2610,9 +2963,25 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun retakeScan(index: Int) = takeScanPhoto(index)
 
     /** The camera app came back: [ok] when it took the photo. */
+    /** A signature on paper, photographed (#186): its paper made transparent as an image's is. */
+    private var signatureShot = false
+
+    fun takeSignaturePhoto() {
+        val dir = File(getApplication<Application>().cacheDir, "camera").apply { mkdirs() }
+        val f = File(dir, "sign-${System.nanoTime()}.jpg")
+        shotFile = f
+        signatureShot = true
+        cameraShots.trySend(f)
+    }
+
     fun onScanPhoto(ok: Boolean) {
         val f = shotFile ?: return
         shotFile = null
+        if (signatureShot) {
+            signatureShot = false
+            if (ok && f.isFile && f.length() > 0L) importSignatureImage(Uri.fromFile(f), photo = f)
+            return
+        }
         if (imageShot) {
             imageShot = false
             // after Android closed the app, the document the picture was for isn't open any more
@@ -2644,12 +3013,47 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             return
         }
         viewModelScope.launch {
-            // the pages taken before Android closed the app come first
-            scanRestore?.join()
-            val thumb = withContext(Dispatchers.IO) { scanThumb(f) } ?: return@launch
-            val page = ScanPage(f, thumb)
             val r = retakeIndex
             retakeIndex = null
+            addScanPage(f, r)
+        }
+    }
+
+    /** Photos from the gallery, as pages of the scan (#188): edges found as for the camera's. */
+    private var photosForScan = false
+
+    fun pickScanPhotos() {
+        photosForScan = true
+        photoPicks.trySend(Unit)
+    }
+
+    private fun addScanPhotos(uris: List<Uri>) = viewModelScope.launch {
+        val dir = File(getApplication<Application>().cacheDir, "camera").apply { mkdirs() }
+        for (u in uris) {
+            val f = File(dir, "scan-${System.nanoTime()}.jpg")
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    val cr = getApplication<Application>().contentResolver
+                    if (cr.getType(u) == "image/jpeg") cr.openInputStream(u)!!.use { i -> f.outputStream().use { i.copyTo(it) } }
+                    else {
+                        // PNG, HEIC, WebP: kept as a JPEG, as the camera's, for the engine to read
+                        val bmp = cr.openInputStream(u)!!.use { android.graphics.BitmapFactory.decodeStream(it) }!!
+                        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+                        bmp.recycle()
+                    }
+                    f.length() > 0
+                }.getOrDefault(false)
+            }
+            if (ok) addScanPage(f, null) else tell(text(R.string.common_file_unreadable))
+        }
+    }
+
+    private suspend fun addScanPage(f: File, r: Int?) {
+        run {
+            // the pages taken before Android closed the app come first
+            scanRestore?.join()
+            val thumb = withContext(Dispatchers.IO) { scanThumb(f) } ?: return
+            val page = ScanPage(f, thumb)
             if (r != null && r in scanPages.indices) scanPages[r] = page else scanPages.add(page)
             if (scanName.isBlank()) scanName = "Scan " + java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date())
             if (toolScreen != ToolScreen.Scan) toolScreen = ToolScreen.Scan
@@ -2723,7 +3127,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             scanName = ""
             toolScreen = null
             if (target != null) {
-                runTool(target.first, "page_insert_file", mapOf("path" to out.absolutePath, "at" to target.second))
+                runTool(target.first, "page_insert_file", mapOf("path" to out.absolutePath, "at" to target.second)) { tell(text(R.string.msg_page_added)) }
             } else {
                 val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date())
                 val name = DocumentFiles.safeName(chosen.ifEmpty { "Scan $stamp" })
@@ -2738,10 +3142,81 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     // ---- Notes, lists and voice memos ----------------------------------------------------------
 
-    val notes = com.chethan616.clearpdf.notes.Notes(app, viewModelScope)
+    val notes = com.chethan616.clearpdf.notes.Notes.shared(app)
 
     /** The note open in the editor. */
-    var openNote by mutableStateOf<String?>(null)
+    private var openNoteState by mutableStateOf<String?>(null)
+
+    /** The note open to edit. A locked one asks who it is first (#187), once until the app locks again. */
+    var openNote: String?
+        get() = openNoteState
+        set(id) {
+            if (id != null && id in lockedNotes && id !in unlockedNotes) {
+                authRequests.trySend(AuthAsk(text(R.string.lock_note_open)) { unlockedNotes.add(id); openNoteState = id })
+                return
+            }
+            openNoteState = id
+        }
+
+    // ---- App lock and locked notes (#187) ------------------------------------------------------
+
+    class AuthAsk(val title: String, val then: () -> Unit)
+
+    /** Asks for the fingerprint, face or phone PIN (MainActivity shows Android's prompt). */
+    val authRequests = Channel<AuthAsk>(Channel.CONFLATED)
+
+    var appLock by mutableStateOf(appPrefs.getBoolean("appLock", false))
+        private set
+
+    /** Covered until it's unlocked: from the start, and after a while away. */
+    // (only with a screen lock to check against: without one the cover flashed up and went at once)
+    var locked by mutableStateOf(appPrefs.getBoolean("appLock", false) && AppLock.canLock(app))
+        private set
+
+    var lockedNotes by mutableStateOf(appPrefs.getStringSet("lockedNotes", emptySet()).orEmpty().toSet())
+        private set
+    private val unlockedNotes = HashSet<String>()
+    private var awaySince = 0L
+
+    fun unlock() {
+        authRequests.trySend(AuthAsk(text(R.string.lock_unlock_title)) { locked = false })
+    }
+
+    fun updateAppLock(on: Boolean) {
+        if (on && !AppLock.canLock(getApplication())) return tell(text(R.string.lock_needs_screen_lock))
+        // turning it on or off is the owner's to do: asked either way
+        authRequests.trySend(AuthAsk(text(R.string.lock_unlock_title)) {
+            appLock = on
+            appPrefs.edit().putBoolean("appLock", on).apply()
+        })
+    }
+
+    fun toggleNoteLock(id: String) {
+        val on = id !in lockedNotes
+        if (on && !AppLock.canLock(getApplication())) return tell(text(R.string.lock_needs_screen_lock))
+        val apply = {
+            lockedNotes = if (on) lockedNotes + id else lockedNotes - id
+            appPrefs.edit().putStringSet("lockedNotes", lockedNotes).apply()
+            if (!on) unlockedNotes.remove(id)
+            com.chethan616.clearpdf.widget.Widgets.refreshAll(getApplication())
+        }
+        // locking needs no proof; taking a lock off does
+        if (on) apply() else authRequests.trySend(AuthAsk(text(R.string.lock_note_open)) { apply() })
+    }
+
+    fun onAppStopped() {
+        awaySince = android.os.SystemClock.elapsedRealtime()
+    }
+
+    /** Back after a minute or more away (not a quick trip to the camera or a file picker): locked again. */
+    fun onAppStarted() {
+        if (awaySince != 0L && android.os.SystemClock.elapsedRealtime() - awaySince > 60_000L) {
+            if (appLock && AppLock.canLock(getApplication())) locked = true
+            unlockedNotes.clear()
+            if (openNoteState in lockedNotes) closeNote()
+        }
+        awaySince = 0L
+    }
 
     /** The Word document being edited (typing and formatting with WordCraft), if one is. */
     var wordEditing by mutableStateOf<OpenDocument?>(null)
@@ -2866,6 +3341,131 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         if (map.fromOtherApp) leave.trySend(Unit)
     }
 
+    /** A Markdown file opened as a note, over everything (#136). */
+    var editingMarkdown by mutableStateOf<OpenedMarkdown?>(null)
+        private set
+
+    /** The file's text as UTF-8, or null when it isn't (or is too large to write as a note): it opens as pages then. */
+    private fun markdownText(file: File): String? {
+        if (file.length() > MAX_MARKDOWN) return null
+        val bytes = file.readBytes()
+        return runCatching {
+            java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        }.getOrNull()
+    }
+
+    /**
+     * Write [source] into [md]'s working copy, then back over the file it came from when the app
+     * may write there. Returns whether it reached the original.
+     */
+    suspend fun saveMarkdown(md: OpenedMarkdown, source: String): Boolean = markdownSaves.withLock {
+        withContext(Dispatchers.IO) { writeMarkdown(md, source) }
+    }
+
+    /** One save at a time: the one as you go and the one on closing write the same file. */
+    private val markdownSaves = kotlinx.coroutines.sync.Mutex()
+
+    /** The working copy written, then copied over where the note came from when the app may write there. */
+    private fun writeMarkdown(md: OpenedMarkdown, source: String): Boolean = runCatching {
+        when (md.uri.scheme) {
+            "content" -> com.chethan616.clearpdf.ui.notes.MarkdownSave.save(md.file, source, md.writable) { files.writeBack(it, md.uri) }
+            "file" -> {
+                val target = File(requireNotNull(md.uri.path))
+                com.chethan616.clearpdf.ui.notes.MarkdownSave.save(md.file, source, writable = true) {
+                    if (target.canonicalPath != it.canonicalPath) it.copyTo(target, overwrite = true)
+                }
+            }
+            // nowhere else to write it: the app's own copy is the note
+            else -> com.chethan616.clearpdf.ui.notes.MarkdownSave.save(md.file, source, writable = true) {}
+        }
+    }.getOrDefault(false)
+
+    /** A note whose changes its file can't take, waiting for Save a copy or Discard: the note and its text. */
+    var markdownReadOnly by mutableStateOf<Pair<OpenedMarkdown, String>?>(null)
+        private set
+
+    /** The note whose copy is being saved (Save a copy's place is being picked). */
+    private var copyMarkdown: OpenedMarkdown? = null
+
+    /**
+     * Close the Markdown note: its changes are saved where it came from first, as documents are.
+     * Where the app can't write there, the note stays open under "save a copy?" instead of losing
+     * them. Then back to the app that opened it, if one did.
+     */
+    fun closeMarkdown(md: OpenedMarkdown, source: String) {
+        if (editingMarkdown != md) return
+        viewModelScope.launch {
+            if (source != md.text && !saveMarkdown(md, source)) {
+                markdownReadOnly = md to source
+                return@launch
+            }
+            leaveMarkdown(md)
+        }
+    }
+
+    private fun leaveMarkdown(md: OpenedMarkdown) {
+        if (editingMarkdown == md) editingMarkdown = null
+        refreshRecents()
+        if (md.fromOtherApp) leave.trySend(Unit)
+    }
+
+    /** The read-only prompt's answer for a note: keep the changes in a copy, drop them, or (null) go back to it. */
+    fun answerMarkdownReadOnly(saveCopy: Boolean?) {
+        val (md, _) = markdownReadOnly ?: return
+        markdownReadOnly = null
+        when (saveCopy) {
+            null -> return
+            false -> leaveMarkdown(md)
+            true -> {
+                copyMarkdown = md
+                saveCopyRequests.trySend(DocumentFiles.safeName(md.name))
+            }
+        }
+    }
+
+    /** Save a copy's place for a note (null: cancelled, the note stays open). The working copy has every change. */
+    private fun markdownCopyTo(target: Uri?): Boolean {
+        val md = copyMarkdown ?: return false
+        copyMarkdown = null
+        if (target == null) return true
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { files.writeBack(md.file, target) } }
+                .onSuccess {
+                    tell(text(R.string.msg_saved_copy))
+                    leaveMarkdown(md)
+                }
+                .onFailure { tell(it.userMessage) }
+        }
+        return true
+    }
+
+    /** The note's file to another app, as it is now. */
+    fun shareMarkdown(md: OpenedMarkdown, source: String) {
+        handOut {
+            saveMarkdown(md, source)
+            val uri = withContext(Dispatchers.IO) { files.shareable(md.file, md.name) }
+            sendIntent(listOf(uri), "text/markdown")
+        }
+    }
+
+    /** The note opened as pages by the Word engine instead (to print it or keep it as a PDF). */
+    fun openMarkdownAsPages(md: OpenedMarkdown, source: String) {
+        val eng = engine ?: return
+        viewModelScope.launch {
+            saveMarkdown(md, source)
+            editingMarkdown = null
+            opening = true
+            try {
+                openFile(eng, md.uri, md.file, null, asPages = true)
+            } finally {
+                opening = false
+            }
+        }
+    }
+
     /** A picture file opened (from Files, Recent or another app), in the photo editor over everything. */
     var editingImage by mutableStateOf<OpenedImage?>(null)
 
@@ -2910,9 +3510,33 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     var onboarded by mutableStateOf(appPrefs.getBoolean("onboarded", false))
         private set
 
+    /** This build's version name (3.0.0-beta.12), as What's new names it. */
+    val appVersionName: String = runCatching {
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName
+    }.getOrNull().orEmpty()
+
+    /**
+     * What's new: shown once after an update (never on a fresh install, whose welcome already shows
+     * everything), and again from Settings > About.
+     */
+    var whatsNewOpen by mutableStateOf(
+        appPrefs.getBoolean("onboarded", false) && appVersionName.isNotEmpty() && appPrefs.getString("whatsNewSeen", null) != appVersionName,
+    )
+        private set
+
+    fun openWhatsNew() {
+        settingsOpen = false
+        whatsNewOpen = true
+    }
+
+    fun closeWhatsNew() {
+        whatsNewOpen = false
+        appPrefs.edit().putString("whatsNewSeen", appVersionName).apply()
+    }
+
     fun finishOnboarding() {
         onboarded = true
-        appPrefs.edit().putBoolean("onboarded", true).apply()
+        appPrefs.edit().putBoolean("onboarded", true).putString("whatsNewSeen", appVersionName).apply()
         seedNotes()
     }
 
@@ -3219,6 +3843,128 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     /** The desk turns to this shelf (asked from a desk page), then forgets it. */
     var deskShelf by mutableStateOf<com.chethan616.clearpdf.ui.home.DeskFilter?>(null)
 
+    // ---- Folders (#192) ------------------------------------------------------------------------
+
+    /** The folders on the desk: one list for the whole app, as the notes are. */
+    val folders = com.chethan616.clearpdf.notes.Folders.shared(app)
+
+    /** The folder open over the desk (its id), or null. */
+    var openFolder by mutableStateOf<String?>(null)
+        private set
+
+    /** Open folder [id]'s page over the desk. */
+    fun openFolderPage(id: String) {
+        if (folders.get(id) == null) return
+        deskPages.clear()
+        homeTab = com.chethan616.clearpdf.ui.home.HomeTab.Home
+        openFolder = id
+    }
+
+    fun closeFolder() {
+        openFolder = null
+    }
+
+    /** A folder being named (a new one, or one renamed), asked once the menu that asked has folded away. */
+    var folderNaming by mutableStateOf<com.chethan616.clearpdf.ui.home.FolderNaming?>(null)
+
+    /** The folder picker: what is being put in a folder, and where it unfolds from. */
+    var folderPicking by mutableStateOf<com.chethan616.clearpdf.ui.home.FolderPick?>(null)
+
+    /** The folder whose icon is being chosen, or the one about to be deleted (their ids). */
+    var folderIconFor by mutableStateOf<String?>(null)
+    var folderDeleting by mutableStateOf<String?>(null)
+
+    /** The folder a picture is being picked for (the photo picker is open). */
+    var folderPictureFor: String? = null
+
+    /** The folder [target] is in, if it is in one. */
+    fun folderOf(target: com.chethan616.clearpdf.ui.home.FolderTarget): com.chethan616.clearpdf.notes.Folder? = when (target) {
+        is com.chethan616.clearpdf.ui.home.FolderTarget.OfNote -> notes.get(target.id)?.folder?.takeIf { it.isNotEmpty() }?.let(folders::get)
+        is com.chethan616.clearpdf.ui.home.FolderTarget.OfFile -> folders.holding(target.row.key)
+    }
+
+    /**
+     * [target] into folder [id]: a note moves off the desk into it (when it was written stays as it
+     * was), a document is listed in it. A word says where it went, with the way there.
+     */
+    fun putInFolder(target: com.chethan616.clearpdf.ui.home.FolderTarget, id: String) {
+        val f = folders.get(id) ?: return
+        if (folderOf(target)?.id == id) return
+        val note = target is com.chethan616.clearpdf.ui.home.FolderTarget.OfNote
+        when (target) {
+            is com.chethan616.clearpdf.ui.home.FolderTarget.OfNote -> notes.moveToFolder(target.id, id)
+            is com.chethan616.clearpdf.ui.home.FolderTarget.OfFile ->
+                folders.add(id, com.chethan616.clearpdf.notes.FolderFile(target.row.key, target.row.name, target.row.size))
+        }
+        if (openFolder != id) tell(text(if (note) R.string.folder_moved else R.string.folder_added, f.name), text(R.string.common_open)) { openFolderPage(id) }
+    }
+
+    /** [target] out of its folder: a note goes back on the desk, a document leaves the folder's list. */
+    fun takeOutOfFolder(target: com.chethan616.clearpdf.ui.home.FolderTarget) {
+        when (target) {
+            is com.chethan616.clearpdf.ui.home.FolderTarget.OfNote -> notes.moveToFolder(target.id, "")
+            is com.chethan616.clearpdf.ui.home.FolderTarget.OfFile -> folders.remove(target.row.key)
+        }
+    }
+
+    /** A new folder called [name]: [then] goes into it, or else it opens. */
+    fun newFolder(name: String, then: com.chethan616.clearpdf.ui.home.FolderTarget?) {
+        if (name.isBlank()) return
+        val f = folders.create(name)
+        if (then != null) putInFolder(then, f.id) else openFolderPage(f.id)
+    }
+
+    /** Folder [id] gone. What was in it goes back to the desk: no note or document is deleted. */
+    fun deleteFolder(id: String) {
+        notes.emptyFolder(id)
+        folders.delete(id)
+        appPrefs.edit().remove("deskOrder_folder_$id").apply()
+        if (openFolder == id) openFolder = null
+    }
+
+    /** A new note (a list, a mind map) made in folder [id], straight into the editor. */
+    fun newNoteIn(kind: com.chethan616.clearpdf.notes.NoteKind, id: String) {
+        if (kind == com.chethan616.clearpdf.notes.NoteKind.Map) {
+            val note = com.chethan616.clearpdf.ui.notes.MindDoc(com.chethan616.clearpdf.ui.notes.MindNode("")).asNote().copy(folder = id)
+            notes.add(note)
+            openNote = note.id
+            return
+        }
+        val items = if (kind == com.chethan616.clearpdf.notes.NoteKind.List) listOf(com.chethan616.clearpdf.notes.checkItem("")) else emptyList()
+        openNote = notes.create(kind, items = items, folder = id).id
+    }
+
+    /** The picture picked for [folderPictureFor]'s icon, copied in beside the notes' pictures. */
+    fun onFolderPicture(uri: Uri?) {
+        val id = folderPictureFor ?: return
+        folderPictureFor = null
+        uri ?: return
+        viewModelScope.launch {
+            val name = notes.importImage(uri) ?: return@launch tell(text(R.string.common_file_unreadable))
+            if (folders.get(id) != null) folders.setIcon(id, name) else withContext(Dispatchers.IO) { notes.file(name).delete() }
+        }
+    }
+
+    /** The order the user dragged folder [id]'s cards into (their keys), or empty: the folder's own. */
+    fun folderOrder(id: String): List<String> =
+        appPrefs.getString("deskOrder_folder_$id", null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+
+    fun saveFolderOrder(id: String, keys: List<String>) {
+        appPrefs.edit().putString("deskOrder_folder_$id", keys.joinToString("\n")).apply()
+        deskOrderVersion++
+    }
+
+    /**
+     * Folder [f]'s documents as the desk shows them: Recent's own row for each one it knows, else one
+     * made from what the folder kept of it (a document Recent let go of, or one only on the phone).
+     */
+    fun folderRows(f: com.chethan616.clearpdf.notes.Folder): List<com.chethan616.clearpdf.ui.home.FileRow> {
+        val known = knownRows().associateBy { it.key }
+        return f.files.map { d ->
+            known[d.uri] ?: com.chethan616.clearpdf.ui.home.FileRow(d.uri, d.name, thumbPathFor(d.uri), locationOf(d.uri), d.added, d.size, false) { open(Uri.parse(d.uri)) }
+        }
+    }
+
     /** Files opens on Recent (the Recent card or widget asked). */
     var filesShowRecent by mutableStateOf(false)
 
@@ -3424,6 +4170,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
             FileTool.Organize -> { organizing = true; doc.controller.pagesOpen = true }
             FileTool.Compress -> openCompress(doc)
             FileTool.Export -> openExport(doc)
+            FileTool.Split -> if (doc.isOffice) tell(text(R.string.msg_split_pdf_only)) else toolScreen = ToolScreen.Split(doc)
             FileTool.Protect -> openProtect(doc)
             FileTool.Crop -> openCrop(doc)
             FileTool.Ocr -> recognizeText(doc)
@@ -3509,12 +4256,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                             recents.remove(setOf(row.key))
                             recents.touch(RecentFile(Uri.fromFile(target).toString(), name, System.currentTimeMillis(), 0, target.length()))
                             bookmarkStore.move(row.key, Uri.fromFile(target).toString())
+                            Uri.fromFile(target).toString()
                         }
                         // what the tools saved to Downloads: MediaStore entries keep their address when renamed
                         u.authority == android.provider.MediaStore.AUTHORITY -> {
                             val values = android.content.ContentValues().apply { put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name) }
                             require(getApplication<Application>().contentResolver.update(u, values, null, null) > 0) { text(R.string.msg_rename_not_here) }
                             recents.update(row.key) { it.copy(name = name) }
+                            row.key
                         }
                         else -> {
                             val renamed = android.provider.DocumentsContract.renameDocument(getApplication<Application>().contentResolver, u, name)
@@ -3522,11 +4271,13 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                             recents.remove(setOf(row.key))
                             recents.touch(RecentFile(renamed.toString(), name, System.currentTimeMillis(), 0, files.size(renamed) ?: 0))
                             bookmarkStore.move(row.key, renamed.toString())
+                            renamed.toString()
                         }
                     }
                 }
             }
-            ok.onFailure { tell(it.userMessage) }
+            // in a folder it stays there, under its new name (#192)
+            ok.onSuccess { folders.renamed(row.key, it, name) }.onFailure { tell(it.userMessage) }
             refreshRecents()
             scanLocal(force = true)
         }
@@ -3535,10 +4286,12 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     fun duplicateFile(row: com.chethan616.clearpdf.ui.home.FileRow) {
         viewModelScope.launch {
             val f = localFileOf(row) ?: return@launch tell(text(R.string.common_file_unreadable))
-            val copy = withContext(Dispatchers.IO) { File(getApplication<Application>().cacheDir, "dup-${System.nanoTime()}.pdf").also { f.copyTo(it, overwrite = true) } }
-            val base = row.name.removeSuffix(".pdf")
-            val uri = withContext(Dispatchers.IO) { files.saveToDownloads(copy, "$base copy.pdf").also { copy.delete() } }
-            tell(text(R.string.msg_duplicated, "$base copy.pdf"), text(R.string.common_open)) { open(uri) }
+            // the copy keeps the file's own type: "Report copy.docx", not "Report.docx copy.pdf" (#185)
+            val ext = row.name.substringAfterLast('.', "").ifEmpty { "pdf" }
+            val name = row.name.substringBeforeLast('.') + " copy." + ext
+            val copy = withContext(Dispatchers.IO) { File(getApplication<Application>().cacheDir, "dup-${System.nanoTime()}.$ext").also { f.copyTo(it, overwrite = true) } }
+            val uri = withContext(Dispatchers.IO) { files.saveToDownloads(copy, name, com.chethan616.clearpdf.engine.DocumentTypes.mimeOf(name)).also { copy.delete() } }
+            tell(text(R.string.msg_duplicated, name), text(R.string.common_open)) { open(uri) }
             scanLocal(force = true)
         }
     }
@@ -3577,7 +4330,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                     recents.remove(setOf(row.key))
                 }
             }
-            ok.onFailure { tell(it.userMessage) }.onSuccess { tell(text(R.string.msg_file_deleted, row.name)) }
+            ok.onFailure { tell(it.userMessage) }.onSuccess { folders.remove(row.key); tell(text(R.string.msg_file_deleted, row.name)) }
             refreshRecents()
             scanLocal(force = true)
         }
@@ -3591,6 +4344,11 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     fun onPhotosPicked(uris: List<Uri>) {
+        if (photosForScan) {
+            photosForScan = false
+            if (uris.isNotEmpty()) addScanPhotos(uris)
+            return
+        }
         if (uris.isNotEmpty()) onFilesPicked(FilePickKind.Create, uris)
     }
 
@@ -3791,6 +4549,25 @@ private const val MAX_CREATE_FILES = 12
 
 /** A green banner saying a job worked, with the way to undo it. */
 class SuccessBanner(val text: String, val undo: (() -> Unit)?)
+
+/** The largest Markdown file opened as a note (8 MB); a larger one opens as pages. */
+private const val MAX_MARKDOWN = 8L shl 20
+
+/**
+ * A Markdown file opened as a note: where it came from, its working copy and name, its text as
+ * opened, whether another app handed it over, whether the app may write back to it, when it was
+ * last changed, and the folder it sits in when the app can see it (for its pictures).
+ */
+class OpenedMarkdown(
+    val uri: Uri,
+    val file: File,
+    val name: String,
+    val text: String,
+    val fromOtherApp: Boolean,
+    val writable: Boolean,
+    val modified: Long,
+    val folder: File?,
+)
 
 /** A picture file opened in the photo editor: where it came from, its working copy, and whether another app handed it over. */
 data class OpenedImage(val uri: Uri, val file: File, val fromOtherApp: Boolean)

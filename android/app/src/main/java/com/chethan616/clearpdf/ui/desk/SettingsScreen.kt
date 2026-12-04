@@ -1,7 +1,6 @@
 package com.chethan616.clearpdf.ui.desk
 
 import android.content.Intent
-import android.os.Build
 import android.speech.tts.TextToSpeech
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -46,6 +45,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.draw.alpha
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -62,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.chethan616.clearpdf.R
 import com.chethan616.clearpdf.ui.AppViewModel
 import com.chethan616.clearpdf.ui.LucideIcons
+import com.chethan616.clearpdf.ui.screenColumn
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.togetherWith
 import com.chethan616.clearpdf.ui.ThemeChoice
@@ -112,8 +118,10 @@ fun SettingsScreen(vm: AppViewModel) {
             "glass" -> GlassMotionPage { page = "root" }
             "read-aloud-language" -> ReadAloudLanguagePage { page = "root" }
             "app-language" -> AppLanguagePage { page = "root" }
+            "home-categories" -> HomeCategoriesPage(vm) { page = "root" }
             else -> SettingsRoot(
                 vm,
+                openHomeCategories = { page = "home-categories" },
                 openLicences = { page = "licences" },
                 openGlass = { page = "glass" },
                 openReadAloudLanguage = { page = "read-aloud-language" },
@@ -124,7 +132,7 @@ fun SettingsScreen(vm: AppViewModel) {
 }
 
 @Composable
-private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: () -> Unit, openReadAloudLanguage: () -> Unit, openAppLanguage: () -> Unit) {
+private fun SettingsRoot(vm: AppViewModel, openHomeCategories: () -> Unit, openLicences: () -> Unit, openGlass: () -> Unit, openReadAloudLanguage: () -> Unit, openAppLanguage: () -> Unit) {
     val c = clear
     val context = LocalContext.current
     val nightModeDefault = remember(vm.prefsChanged) { vm.savedNightMode }
@@ -136,7 +144,8 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
     var leaving by remember { mutableStateOf<String?>(null) }
     var naming by remember { mutableStateOf(false) }
     var authorDialog by remember { mutableStateOf(false) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    var customizingDock by remember { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize().screenColumn(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)) }
         item(key = "title") {
             Spacer(Modifier.height(14.dp))
@@ -151,6 +160,39 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
             val motionName = MotionStyle.Presets.indexOf(MotionSettings.style).let { if (it < 0) custom else motionPresetNames()[it] }
             Panel {
                 ThemePicker(vm.theme) { vm.setThemeChoice(it) }
+                AppearancePicker(vm.cleanAppearance, vm::updateCleanAppearance)
+                ToggleRow(
+                    LucideIcons.Type, Candy.Grape, stringResource(R.string.settings_system_font),
+                    stringResource(R.string.settings_system_font_body), com.chethan616.clearpdf.ui.theme.AppFont.system,
+                ) { vm.updateSystemFont(it) }
+                ToggleRow(
+                    LucideIcons.Type, Candy.Mint, stringResource(R.string.settings_toolbar_labels),
+                    stringResource(R.string.settings_toolbar_labels_body), vm.toolbarLabels,
+                ) { vm.updateToolbarLabels(it) }
+                SettingRow(
+                    LucideIcons.LayoutGrid, Candy.Sky, stringResource(R.string.settings_customize_dock),
+                    { customizingDock = true }, chevron = true,
+                )
+                // which chips the desk shows, and in what order (#134)
+                SettingRow(
+                    LucideIcons.PanelsTopLeft, Candy.Tangerine, stringResource(R.string.settings_home_categories), openHomeCategories,
+                    value = vm.homeChips.map { stringResource(it.chip) }.joinToString(" · "), chevron = true,
+                )
+                // the To-do tile: the quick to-do panel over any screen, without the launcher's flash
+                if (com.chethan616.clearpdf.todo.QuickTodoTile.canAsk) SettingRow(
+                    LucideIcons.ListChecks, Candy.Mint, stringResource(R.string.quick_todo_add_tile),
+                    {
+                        com.chethan616.clearpdf.todo.QuickTodoTile.requestAdd(context) { added, already ->
+                            if (added) vm.tell(context.getString(R.string.quick_todo_tile_added))
+                            else if (already) vm.tell(context.getString(R.string.quick_todo_tile_already))
+                        }
+                    },
+                )
+                // a Liquid Glass setting: Clean is solid surfaces already
+                if (!vm.cleanAppearance) ToggleRow(
+                    LucideIcons.Contrast, Candy.Sky, stringResource(R.string.settings_reduce_transparency),
+                    stringResource(R.string.settings_reduce_transparency_detail), GlassSettings.reduceTransparency,
+                ) { GlassSettings.updateReduceTransparency(context, it) }
                 SettingRow(LucideIcons.Globe, Candy.Sky, stringResource(R.string.settings_language), openAppLanguage, value = appLanguage, chevron = true)
                 SettingRow(LucideIcons.Sparkles, Candy.Grape, stringResource(R.string.settings_glass_motion), openGlass, value = "$glassName · $motionName", chevron = true)
                 ToggleRow(LucideIcons.Smartphone, Candy.Bubblegum, stringResource(R.string.settings_haptics), null, GlassSettings.haptics) { GlassSettings.updateHaptics(context, it) }
@@ -162,7 +204,8 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
             Panel {
                 // the name Today greets (small, above "Good Morning"); empty: none
                 SettingRow(LucideIcons.UserRound, Candy.Tangerine, stringResource(R.string.settings_your_name), { naming = true }, value = vm.ownerName.ifBlank { null }, chevron = true, first = true)
-                WallpaperPicker(context)
+                ToggleRow(LucideIcons.Lock, Candy.Grape, stringResource(R.string.lock_app), stringResource(R.string.lock_app_body), vm.appLock) { vm.updateAppLock(it) }
+                if (!clear.clean) WallpaperPicker(context)
             }
         }
 
@@ -172,6 +215,8 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
                 SettingRow(LucideIcons.AudioLines, Candy.Grape, stringResource(R.string.settings_read_aloud_language), openReadAloudLanguage, value = speechLanguage, chevron = true, first = true)
                 ToggleRow(LucideIcons.Moon, Candy.Grape, stringResource(R.string.settings_open_in_night_mode), stringResource(R.string.settings_open_in_night_mode_body), nightModeDefault) { vm.setNightModeDefault(it) }
                 ToggleRow(LucideIcons.PanelsTopLeft, Candy.Sky, stringResource(R.string.settings_quick_preview), stringResource(R.string.settings_quick_preview_body), vm.quickPreview, first = true) { vm.updateQuickPreview(it) }
+                ToggleRow(LucideIcons.HardDrive, Candy.Mint, stringResource(R.string.settings_keep_copies), stringResource(R.string.settings_keep_copies_body), vm.keepCopies) { vm.updateKeepCopies(it) }
+                ToggleRow(LucideIcons.FolderOpen, Candy.Sky, stringResource(R.string.settings_open_button), stringResource(R.string.settings_open_button_body), vm.openButtonInViewer) { vm.updateOpenButtonInViewer(it) }
                 ToggleRow(LucideIcons.Sun, Candy.Tangerine, stringResource(R.string.home_keep_screen_on), stringResource(R.string.home_keep_screen_on_body), vm.keepScreenOn) { vm.updateKeepScreenOn(it) }
                 ToggleRow(LucideIcons.Smartphone, Candy.Sky, stringResource(R.string.home_status_bar_in_documents), stringResource(R.string.home_status_bar_in_documents_body), vm.statusBarInDocuments) { vm.updateStatusBarInDocuments(it) }
                 ToggleRow(LucideIcons.Hash, Candy.Mint, stringResource(R.string.home_search_count), stringResource(R.string.home_search_count_body), vm.searchCount) { vm.updateSearchCount(it) }
@@ -194,7 +239,8 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
         item(key = "about") { Section(stringResource(R.string.settings_about)) }
         item(key = "aboutpanel") {
             Panel {
-                SettingRow(LucideIcons.Compass, Candy.Sky, stringResource(R.string.settings_show_welcome), { vm.showWelcomeAgain() }, first = true)
+                SettingRow(LucideIcons.Sparkles, Candy.Bubblegum, stringResource(R.string.whatsnew_row), { vm.openWhatsNew() }, first = true)
+                SettingRow(LucideIcons.Compass, Candy.Sky, stringResource(R.string.settings_show_welcome), { vm.showWelcomeAgain() })
                 SettingRow(LucideIcons.MessageSquare, Candy.Tomato, stringResource(R.string.home_report_problem), { leaving = "$CLEARPDF_REPO/issues" }, chevron = true)
                 SettingRow(LucideIcons.CodeXml, Candy.Grape, stringResource(R.string.home_source_code), { uri.openUri(CLEARPDF_REPO) }, chevron = true)
                 SettingRow(LucideIcons.ScrollText, Candy.Mint, stringResource(R.string.licences_row), openLicences, chevron = true)
@@ -225,6 +271,72 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
             dismiss = stringResource(R.string.common_cancel),
         ) { GlassTextField(name, { name = it }, stringResource(R.string.common_your_name)) }
     }
+    // the dock's editor: which tools it holds, and in what order (the More list is derived)
+    if (customizingDock) {
+        com.chethan616.clearpdf.ui.PdfSheet(onDismiss = { customizingDock = false }) {
+            com.chethan616.clearpdf.ui.viewer.CustomizeDock(vm) { customizingDock = false }
+        }
+    }
+}
+
+/**
+ * Settings ▸ Home categories (#134): the desk's chips after All, each shown or hidden and moved up or
+ * down. All stays first and always there; with every other one off the desk shows no chip row.
+ */
+@Composable
+private fun HomeCategoriesPage(vm: AppViewModel, onBack: () -> Unit) {
+    val c = clear
+    val list = vm.homeCategories
+    fun move(i: Int, by: Int) {
+        val j = i + by
+        if (j !in list.indices) return
+        vm.updateHomeCategories(list.toMutableList().apply { add(j, removeAt(i)) })
+    }
+    LazyColumn(Modifier.fillMaxSize().screenColumn(), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)) }
+        item {
+            Spacer(Modifier.height(14.dp))
+            ScreenHeader(null, stringResource(R.string.settings_home_categories), onBack = onBack)
+            Text(stringResource(R.string.settings_home_categories_body), style = ClearType.Body, color = c.inkSoft, modifier = Modifier.padding(horizontal = 30.dp, vertical = 10.dp))
+        }
+        item { Section(stringResource(R.string.settings_home_categories)) }
+        item {
+            Panel {
+                list.forEachIndexed { i, (kind, shown) ->
+                    val (icon, accent) = when (kind) {
+                        com.chethan616.clearpdf.ui.home.DeskFilter.Notes -> LucideIcons.PenLine to Candy.Tangerine
+                        com.chethan616.clearpdf.ui.home.DeskFilter.Todo -> LucideIcons.ListChecks to Candy.Mint
+                        com.chethan616.clearpdf.ui.home.DeskFilter.Pdfs -> LucideIcons.FileText to Candy.Tomato
+                        com.chethan616.clearpdf.ui.home.DeskFilter.Images -> LucideIcons.Images to Candy.Sky
+                        else -> LucideIcons.AudioLines to Candy.Grape
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().rowDivider(i > 0, c.ink.copy(alpha = 0.08f))
+                            .pressable({ vm.updateHomeCategories(list.mapIndexed { k, e -> if (k == i) e.first to !shown else e }) })
+                            .heightIn(min = 52.dp).padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingIcon(icon, accent)
+                        Spacer(Modifier.width(14.dp))
+                        Text(stringResource(kind.chip), style = ClearType.Body, color = if (shown) c.ink else c.inkSoft, modifier = Modifier.weight(1f))
+                        val up = stringResource(R.string.home_category_move_up)
+                        val down = stringResource(R.string.home_category_move_down)
+                        Box(
+                            Modifier.size(36.dp).alpha(if (i > 0) 1f else 0.3f).pressable({ move(i, -1) }).semantics { contentDescription = up },
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(LucideIcons.ChevronUp, null, tint = c.ink, modifier = Modifier.size(18.dp)) }
+                        Box(
+                            Modifier.size(36.dp).alpha(if (i < list.lastIndex) 1f else 0.3f).pressable({ move(i, 1) }).semantics { contentDescription = down },
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(LucideIcons.ChevronDown, null, tint = c.ink, modifier = Modifier.size(18.dp)) }
+                        Spacer(Modifier.width(8.dp))
+                        GlassToggle(shown, { on -> vm.updateHomeCategories(list.mapIndexed { k, e -> if (k == i) e.first to on else e }) }, accent = Candy.Mint)
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars)) }
+    }
 }
 
 /** Choose the language used throughout Artefact. */
@@ -232,11 +344,10 @@ private fun SettingsRoot(vm: AppViewModel, openLicences: () -> Unit, openGlass: 
 private fun AppLanguagePage(onBack: () -> Unit) {
     val context = LocalContext.current
     val selectedTag = AppLocale.selectedTag(context)
-    val systemName = if (Build.VERSION.SDK_INT >= 24) context.resources.configuration.locales[0].getDisplayName()
-        else @Suppress("DEPRECATION") context.resources.configuration.locale.getDisplayName()
+    val systemName = AppLocale.systemDisplayName(context)
     val languages = AppLocale.supportedTags
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyColumn(Modifier.fillMaxSize().screenColumn(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)) }
         item {
             Spacer(Modifier.height(14.dp))
@@ -255,12 +366,11 @@ private fun AppLanguagePage(onBack: () -> Unit) {
                 )
                 languages.forEach { tag ->
                     val locale = Locale.forLanguageTag(tag)
-                    val native = locale.getDisplayName(locale).replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
                     val selected = selectedTag.equals(tag, ignoreCase = true)
                     SettingRow(
                         if (selected) LucideIcons.Check else LucideIcons.Globe,
                         if (selected) Candy.Sky else Candy.Grape,
-                        native,
+                        AppLocale.displayName(context, locale),
                         onClick = { AppLocale.select(context, tag) },
                         value = if (selected) stringResource(R.string.read_aloud_language_selected) else null,
                     )
@@ -298,7 +408,7 @@ private fun ReadAloudLanguagePage(onBack: () -> Unit) {
         onDispose { runCatching { tts.shutdown() } }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyColumn(Modifier.fillMaxSize().screenColumn(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)) }
         item {
             Spacer(Modifier.height(14.dp))
@@ -365,7 +475,7 @@ private fun AppFooter(vm: AppViewModel) {
         Spacer(Modifier.height(14.dp))
         Text(stringResource(R.string.settings_credits_body), style = ClearType.Caption, color = c.inkSoft, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         Spacer(Modifier.height(8.dp))
-        Text(stringResource(R.string.home_legal_notice), style = ClearType.Caption, color = c.inkFaint, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(stringResource(R.string.home_legal_notice), style = ClearType.Caption, color = c.inkSoft, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -396,6 +506,31 @@ internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+/** The app surface choice is independent of the app's light or dark theme. */
+@Composable
+private fun AppearancePicker(cleanAppearance: Boolean, onPick: (Boolean) -> Unit) {
+    Choice(stringResource(R.string.settings_app_appearance)) {
+        Column(Modifier.selectableGroup()) {
+            for (clean in listOf(false, true)) {
+                val active = clean == cleanAppearance
+                Row(
+                    Modifier.fillMaxWidth().pressable({ onPick(clean) }, role = Role.RadioButton)
+                        .semantics { selected = active }.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    RadioButton(selected = active, onClick = null,
+                        colors = RadioButtonDefaults.colors(selectedColor = Candy.Sky, unselectedColor = clear.inkSoft))
+                    Column {
+                        Text(stringResource(if (clean) R.string.app_style_clean else R.string.app_style_glass), style = ClearType.BodyStrong, color = clear.ink)
+                        Text(stringResource(if (clean) R.string.app_style_clean_detail else R.string.app_style_glass_detail), style = ClearType.Caption, color = clear.inkSoft)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * The theme as three little desks to pick from: the light one, the dark one, and System split
  * corner to corner between them. The chosen one is ringed and ticked, and lifts a touch.
@@ -408,6 +543,16 @@ private fun ThemePicker(current: ThemeChoice, onPick: (ThemeChoice) -> Unit) {
         ThemeChoice.Light to stringResource(R.string.settings_theme_light),
         ThemeChoice.Dark to stringResource(R.string.settings_theme_dark),
     )
+    if (c.clean) {
+        Choice(stringResource(R.string.settings_theme)) {
+            GlassTabs(
+                choices.map { GlassTab(it.second, accent = Candy.Sky) },
+                choices.indexOfFirst { it.first == current }, { onPick(choices[it].first) },
+                Modifier.fillMaxWidth(), height = 48.dp,
+            )
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         choices.forEach { (choice, label) ->
             val on = choice == current
@@ -609,6 +754,7 @@ private fun LicencesPage(onBack: () -> Unit) {
         CreditGroup(R.string.licences_engines, listOf(
             Credit("PdfCraft", stringResource(R.string.licences_role_pdf), "$mitApache · storytold, the ArtCraft Team and contributors", "https://github.com/storytold/pdfcraft"),
             Credit("WordCraft", stringResource(R.string.licences_role_word), "$mitApache · storytold and contributors", "https://github.com/storytold/wordcraft"),
+            Credit("pulldown-cmark", stringResource(R.string.licences_role_markdown), "MIT · Raph Levien, Marcus Klaas de Vries and contributors", "https://github.com/pulldown-cmark/pulldown-cmark"),
             Credit("DeckCraft", stringResource(R.string.licences_role_slides), "$mitApache · storytold and contributors", "https://github.com/storytold/deckcraft"),
             Credit("GridCraft", stringResource(R.string.licences_role_sheets), "$mitApache · storytold and contributors", "https://github.com/storytold/gridcraft"),
             Credit("LightCraft", stringResource(R.string.licences_role_photos), "$mitApache · storytold and contributors", "https://github.com/storytold/lightcraft"),
@@ -619,6 +765,8 @@ private fun LicencesPage(onBack: () -> Unit) {
             Credit("AndroidLiquidGlass", stringResource(R.string.licences_role_glass), "Apache-2.0 · Kyant0", "https://github.com/Kyant0/AndroidLiquidGlass"),
             Credit("AndroidLiquidGlassView", stringResource(R.string.licences_role_tracker), "MIT · Donny Yale (QmDeve)", "https://github.com/QmDeve/AndroidLiquidGlassView"),
             Credit("Jetpack Compose, AndroidX, Kotlin coroutines", stringResource(R.string.licences_role_toolkit), "Apache-2.0 · Google, JetBrains", "https://developer.android.com/jetpack"),
+            Credit("ZXing Android Embedded", stringResource(R.string.qr_scanner), "Apache-2.0 · JourneyApps", "https://github.com/journeyapps/zxing-android-embedded"),
+            Credit("ZXing Core", stringResource(R.string.qr_scanner), "Apache-2.0 · ZXing", "https://github.com/zxing/zxing"),
             Credit("UniFFI", stringResource(R.string.licences_role_bridge), "MPL-2.0 · Mozilla", "https://github.com/mozilla/uniffi-rs"),
             Credit("JNA", stringResource(R.string.licences_role_bridge), "Apache-2.0 · the JNA authors", "https://github.com/java-native-access/jna"),
         )),
@@ -647,7 +795,7 @@ private fun LicencesPage(onBack: () -> Unit) {
         )),
     )
     var open by remember { mutableStateOf<String?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+    LazyColumn(Modifier.fillMaxSize().screenColumn(), contentPadding = PaddingValues(bottom = 32.dp)) {
         item { Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars)) }
         item {
             Spacer(Modifier.height(14.dp))
@@ -674,14 +822,14 @@ private fun LicencesPage(onBack: () -> Unit) {
                                     Icon(LucideIcons.ArrowUpRight, stringResource(R.string.licences_source, k.name), tint = c.inkSoft, modifier = Modifier.size(18.dp))
                                 }
                             }
-                            Text(k.terms, style = ClearType.Caption.copy(fontSize = 11.5.sp), color = c.inkFaint, modifier = Modifier.padding(top = 2.dp))
+                            Text(k.terms, style = ClearType.Caption, color = c.inkSoft, modifier = Modifier.padding(top = 2.dp))
                             if (expanded) {
                                 val text = remember(k.text) {
                                     k.text?.let { f -> runCatching { context.assets.open("licences/$f").bufferedReader().readText() }.getOrNull() }
                                 }
                                 Text(
                                     text ?: stringResource(R.string.licences_text_at_source),
-                                    style = ClearType.Caption.copy(fontSize = 11.sp, lineHeight = 15.sp), color = c.inkSoft,
+                                    style = ClearType.Caption, color = c.inkSoft,
                                     modifier = Modifier.padding(top = 10.dp),
                                 )
                             }
